@@ -26,6 +26,8 @@ When SillyTavern is in use somewhere else, any other page shows this and saves n
 
 **Use here** moves SillyTavern to this page: it reloads with fresh data and reopens the chat you were using on the other device. The other page shows the same notice as soon as it next tries to save or load anything; until then, nothing it does reaches SillyTavern. If a reply is still being written on the other device, this page waits for it to finish first ("Finishing a reply…").
 
+After you take over, the page reloads and, if no model is connected, the extension presses SillyTavern's Connect button once for you. It doesn't change your Auto-connect setting.
+
 **If something goes wrong** (SillyTavern can't be reached, the extension's own file is damaged, it can't update that file, or the extension needs an update), the notice says so and offers a way out:
 
 ![The "The lease file is damaged" notice with Take over anyway, Refresh and Turn off protection](docs/images/overlay-damaged.png)
