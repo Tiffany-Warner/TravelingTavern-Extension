@@ -5,7 +5,7 @@
     'use strict';
 
     /** Bump on every change to lease behavior or the app contract (spec E11). The app compares it. */
-    const LEASE_VERSION = 1;
+    const LEASE_VERSION = 2;
 
     /** File format this copy writes (spec E2). */
     const LEASE_FORMAT = 1;
@@ -97,9 +97,18 @@
     const CSRF_ORDER_MAX_WAIT_MS = 2000;
     /**
      * Every lease read and write (its own fetch, body included) is aborted after this long and counts as
-     * "can't reach ST" (spec E2, E3), so no state waits on a server that never answers.
+     * "can't reach ST" (spec E2, E3), so no state waits on a server that never answers. A read's retries
+     * have the shorter READ_RETRY_TIMEOUT_MS.
      */
     const LEASE_FETCH_TIMEOUT_MS = 10000;
+    /**
+     * A lease file read that couldn't reach ST (network error, timeout) is tried again until its time
+     * budget is used up (spec E2): the budget for the whole read, the delay before each retry, and a
+     * retry's own bound (shorter when less of the budget is left).
+     */
+    const READ_BUDGET_MS = 20000;
+    const READ_RETRY_DELAY_MS = 2000;
+    const READ_RETRY_TIMEOUT_MS = 5000;
     /** A page still alive this long after its reload was asked for parks as `reloadPending` (spec E7). */
     const RELOAD_FALLBACK_MS = 2500;
 
@@ -876,7 +885,7 @@
      *     reasons, paths and counts only.
      * @param {Promise<void>} [deps.whenActive] The start decision waits for it (spec E4: a prerendered
      *     page never decides). Default: at once.
-     * @param {Function} [deps.setTimeout] Timer for the lease I/O bound (LEASE_FETCH_TIMEOUT_MS). Default:
+     * @param {Function} [deps.setTimeout] Timer for the lease I/O bounds (withTimeout). Default:
      *     the global one.
      * @param {Function} [deps.clearTimeout] Clears it.
      * @returns {object} The lease for this page.
@@ -892,21 +901,49 @@
         };
 
         /**
-         * Reads one of the lease files, uncached (spec E2).
+         * Reads one of the lease files with the bounded retry (spec E2): a read that couldn't reach ST is
+         * tried again every READ_RETRY_DELAY_MS until READ_BUDGET_MS is used up. Anything ST answered
+         * decides at once. An attempt uses at most its own bound of the budget, so a page frozen during
+         * a read still retries when it wakes, and a clock change can't stretch the read.
          * @param {string} name File name.
          * @returns {Promise<{ kind: 'missing' } | { kind: 'unreadable', why: string } | { kind: 'json', value: unknown }>}
-         *     404 is missing; anything else that isn't a 2xx JSON answer is unreadable.
+         *     The first answered read, or the last attempt's failure.
          */
         async function readFile(name) {
+            let left = READ_BUDGET_MS;
+            let bound = LEASE_FETCH_TIMEOUT_MS;
+            for (let attempt = 1; ; attempt++) {
+                const startedAt = now();
+                const read = await readFileOnce(name, bound);
+                if (!read.unreachable) return read;
+                left -= Math.min(Math.max(now() - startedAt, 0), bound);
+                const delay = Math.min(READ_RETRY_DELAY_MS, left);
+                if (delay > 0) await sleep(delay);
+                left -= delay;
+                if (left <= 0) return read;
+                bound = Math.min(READ_RETRY_TIMEOUT_MS, left);
+                log('warn', 'lease read retry', { name, attempt: attempt + 1, why: read.why });
+            }
+        }
+
+        /**
+         * One attempt at reading a lease file, uncached (spec E2).
+         * @param {string} name File name.
+         * @param {number} timeoutMs The attempt's bound.
+         * @returns {Promise<{ kind: 'missing' } | { kind: 'unreadable', why: string, unreachable?: true } | { kind: 'json', value: unknown }>}
+         *     404 is missing; anything else that isn't a 2xx JSON answer is unreadable (`unreachable`: no
+         *     answer from ST).
+         */
+        async function readFileOnce(name, timeoutMs) {
             let answer;
             try {
                 answer = await withTimeout(async (signal) => {
                     const response = await fetch(USER_FILES_PATH + name, { cache: 'no-store', signal });
                     const text = response.ok ? await response.text() : '';
                     return { status: response.status, ok: response.ok, text };
-                });
+                }, timeoutMs);
             } catch (error) {
-                return { kind: 'unreadable', why: error && error.timedOut ? 'timeout' : 'network' };
+                return { kind: 'unreadable', why: error && error.timedOut ? 'timeout' : 'network', unreachable: true };
             }
             if (answer.status === 404) return { kind: 'missing' };
             if (!answer.ok) return { kind: 'unreadable', why: 'status ' + answer.status };
@@ -918,21 +955,22 @@
         }
 
         /**
-         * Runs one lease request (fetch and body) within LEASE_FETCH_TIMEOUT_MS: aborted and rejected
+         * Runs one lease request (fetch and body) within its bound: aborted and rejected
          * (`timedOut: true`) when ST hasn't answered by then (spec E2, E3).
          * @param {(signal: AbortSignal|undefined) => Promise<T>} task The request; passes the signal to fetch.
+         * @param {number} [timeoutMs] The bound.
          * @returns {Promise<T>} The task's result.
          * @throws {Error} The task's error, or a timeout error with `timedOut: true`.
          * @template T
          */
-        function withTimeout(task) {
+        function withTimeout(task, timeoutMs = LEASE_FETCH_TIMEOUT_MS) {
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             let timer = null;
             const timedOut = new Promise((resolve, reject) => {
                 timer = setTimer(() => {
                     if (controller) controller.abort();
                     reject(Object.assign(new Error('lease request timed out'), { timedOut: true }));
-                }, LEASE_FETCH_TIMEOUT_MS);
+                }, timeoutMs);
             });
             const run = Promise.resolve().then(() => task(controller ? controller.signal : undefined));
             return Promise.race([run, timedOut]).finally(() => clearTimer(timer));
@@ -2124,6 +2162,9 @@
         CSRF_ORDER_MAX_WAIT_MS,
         RELOAD_FALLBACK_MS,
         LEASE_FETCH_TIMEOUT_MS,
+        READ_BUDGET_MS,
+        READ_RETRY_DELAY_MS,
+        READ_RETRY_TIMEOUT_MS,
     };
 
     // ---- Browser install (thin: wiring only) ---------------------------------------------------
