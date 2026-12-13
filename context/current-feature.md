@@ -11,7 +11,7 @@
 
 1. [x] Code, unit tests, spec and standards on `fix/lease-read-retry`
 2. [x] Manual checks (E14, the read-retry items), in headless Chrome on a second instance of the test install with empty data: offline for 3 s (also on Slow 3G and on return) and 15 s, a server paused for 12 s → stays holder; offline for 25 s, paused for 30 s → parks at 20 s, Refresh recovers; start, Use here, return, takeover while away, two pages
-3. [ ] Merge into `dev`, tag **`v0.2.1-rc.1`**
+3. [x] Merge into `dev`, tag **`v0.2.1-rc.1`**
 4. [ ] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
 5. [ ] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`; the app re-pins to `v0.2.1`
 
