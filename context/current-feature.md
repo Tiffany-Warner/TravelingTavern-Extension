@@ -2,7 +2,7 @@
 
 ## Lease read retry `v0.2.1`
 
-**Status:** in progress on `fix/lease-read-retry`
+**Status:** `v0.2.1` released (squash merge `e98725e` on `main`, tag `v0.2.1`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.1`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E2, E3, E6, E11, E13, E14)
 
 **Why:** on mobile data one failed lease read (a dead connection that hangs to the 10 s bound, or a moment without signal) parked the holder as `unreadable` although the server was fine, and Refresh hit the same problem again.
@@ -12,8 +12,8 @@
 1. [x] Code, unit tests, spec and standards on `fix/lease-read-retry`
 2. [x] Manual checks (E14, the read-retry items), in headless Chrome on a second instance of the test install with empty data: offline for 3 s (also on Slow 3G and on return) and 15 s, a server paused for 12 s → stays holder; offline for 25 s, paused for 30 s → parks at 20 s, Refresh recovers; start, Use here, return, takeover while away, two pages
 3. [x] Merge into `dev`, tag **`v0.2.1-rc.1`**
-4. [ ] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
-5. [ ] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`; the app re-pins to `v0.2.1`
+4. [x] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
+5. [x] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`
 
 ---
 
@@ -50,7 +50,7 @@
 - On mobile data one failed lease read parked the holder as `unreadable` although the server was fine. A lease file read that can't reach SillyTavern (network error, timeout) is now tried again every 2 s until 20 s after it started (first attempt bounded at 10 s, each retry at 5 s or the time left), then parks as before. Anything SillyTavern answered still decides at once; requests stay held meanwhile; writes unchanged
 - Owner decision: a time budget, not a count (3 attempts 1 s apart parked after 2 s when reads fail at once). Each attempt uses up at most its own bound, so a page frozen mid-read still retries on waking
 - Gotcha: with the server really down the overlay comes after 20 s, and a lease write or Take over anyway takes longer to give up (E13)
-- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. Unverified: the app on slow mobile data (tests the rc)
+- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. The app: verified on rc.1 (same code as `v0.2.1`): R4, R6, N1 on the emulator
 - `manifest.json` and `EXTENSION_VERSION` `0.2.1`, `LEASE_VERSION` 2, `format` 1
 
 ### 2026-11-28 — README: the Connect press after a takeover
