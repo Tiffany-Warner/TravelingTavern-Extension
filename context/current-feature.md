@@ -1,5 +1,22 @@
 # Current Feature
 
+## Lease read retry `v0.2.1`
+
+**Status:** in progress on `fix/lease-read-retry`
+**Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E2, E3, E6, E11, E13, E14)
+
+**Why:** on mobile data one failed lease read (a dead connection that hangs to the 10 s bound, or a moment without signal) parked the holder as `unreadable` although the server was fine, and Refresh hit the same problem again.
+
+**Change (owner decision 2026-12-12):** a lease file read that can't reach the server (network error, timeout) is tried again every 2 s until 20 s after it started: first attempt bounded at 10 s, each retry at 5 s or the time left. (First built as 3 attempts 1 s apart; that parked after 2 s when reads fail at once.) Anything ST answered (404, another status, a damaged file) decides at once. After the last attempt it parks as before (fail closed). Writes unchanged. `LEASE_VERSION` 2, `format` 1, release `0.2.1`.
+
+1. [x] Code, unit tests, spec and standards on `fix/lease-read-retry`
+2. [x] Manual checks (E14, the read-retry items), in headless Chrome on a second instance of the test install with empty data: offline for 3 s (also on Slow 3G and on return) and 15 s, a server paused for 12 s → stays holder; offline for 25 s, paused for 30 s → parks at 20 s, Refresh recovers; start, Use here, return, takeover while away, two pages
+3. [ ] Merge into `dev`, tag **`v0.2.1-rc.1`**
+4. [ ] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
+5. [ ] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`; the app re-pins to `v0.2.1`
+
+---
+
 ## Session Lease `v0.2.0`
 
 **Status:** `v0.2.0` released (squash merge `eb6e3af` on `main`, tag `v0.2.0`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.0`
@@ -29,6 +46,13 @@
 
 ## History
 
+### 2026-12-13 — Lease read retry (for `v0.2.1-rc.1`)
+- On mobile data one failed lease read parked the holder as `unreadable` although the server was fine. A lease file read that can't reach SillyTavern (network error, timeout) is now tried again every 2 s until 20 s after it started (first attempt bounded at 10 s, each retry at 5 s or the time left), then parks as before. Anything SillyTavern answered still decides at once; requests stay held meanwhile; writes unchanged
+- Owner decision: a time budget, not a count (3 attempts 1 s apart parked after 2 s when reads fail at once). Each attempt uses up at most its own bound, so a page frozen mid-read still retries on waking
+- Gotcha: with the server really down the overlay comes after 20 s, and a lease write or Take over anyway takes longer to give up (E13)
+- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. Unverified: the app on slow mobile data (tests the rc)
+- `manifest.json` and `EXTENSION_VERSION` `0.2.1`, `LEASE_VERSION` 2, `format` 1
+
 ### 2026-11-28 — README: the Connect press after a takeover
 - README's "What you'll see" now says that after a takeover the page presses SillyTavern's Connect button once if no model is connected, without changing Auto-connect (spec E10: after Use here, Take over anyway or the app's takeover, not on a normal load or an automatic claim)
 - Docs only: no code change, no version bump, `LEASE_VERSION` 1
@@ -38,11 +62,5 @@
 - README rewritten: what it does and why, install (per ST user on the server), the overlay and the ways out with three screenshots from the test install, toasts, the app, limits in plain words, bug reports, technical details. E13 gained two rows found in the run (a tab closed mid-claim leaves no marker; closing a parked tab with a held chat save shows ST's "Leave site?")
 - `manifest.json` and `EXTENSION_VERSION` `0.2.0`; `LEASE_VERSION` 1, `format` 1 (owner: first release). No code change
 - Unverified: a real Chrome prerender (never reproduced; unit-tested); Chrome's proactive discards (E13)
-
-### 2026-11-23 — Never stuck: a way out of every parked state (for `v0.2.0-rc.5`)
-- A corrupt lease file, writes that keep failing, a lease-code error and `unknownFormat` parked with no working way out, and "Finishing a reply…" had no skip. Now every error state has **Refresh**, plus **Take over anyway** (a forced claim over whatever the file holds: new holder id, marker repaired, grace and verify) and **Turn off protection** (this tab only, a `sessionStorage` flag, the lease stands down after a reload; banner with Turn protection back on). Take over anyway also joins "Finishing a reply…" after 10 s. Always a tap after an in-card warning
-- New reasons `damaged` (2xx but invalid, vs `unreadable` = can't reach ST) and `error` (claim / bump writes exhausted, lease-code errors); `leaseState.actions` and `state: 'off'`; `__ttLease.takeOverAnyway / turnOffProtection / turnProtectionOn / refresh` (owner-approved E11). A prerendered page never decides and reloads when shown (same-tab prerender could have held with stale data). `__ttLease` is defined before the wrapper. Every lease read / write is aborted after 10 s and counts as "can't reach" (owner decision), so no state waits on a hung server
-- Verified against SillyTavern 1.19.1 in Chrome on the separate test install with the mock model: each new card and button, the warning steps, a forced claim on damaged / unknown-format / busy leases, off mode across a refresh and back on, the E14 re-runs (incl. a background holder and a duplicated tab by hand). A forced claim with ST down first showed `error`; fixed to stay `unreadable`. Review: the one-load `window.name` off mark counts only on a reload without working storage (another site can name a window it opens)
-- Unverified: a real Chrome prerender (Chrome didn't prerender under automation or in two typed tries); the app (needs its scrim buttons). `LEASE_VERSION` 1 (owner's pre-release exception)
 
 Older entries: `context/history.md`

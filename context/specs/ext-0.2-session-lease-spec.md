@@ -27,7 +27,13 @@ Two small JSON files in the ST user's files. Each ST user has their own, so the 
 
 - Uncached every time: page `fetch(url, { cache: 'no-store' })`; Kotlin sends `Cache-Control: no-cache`
 - **404 = the file doesn't exist.** Any other non-2xx, a network error, a body that isn't a JSON object, or a missing or mistyped required field = **unreadable**. Unreadable is never "missing" and never "free": the page parks (R11)
-- **Bound: 10 s** (`LEASE_FETCH_TIMEOUT_MS`): every lease read (fetch and body) is aborted after 10 s and is unreadable ("can't reach"), so no state waits on a server that accepts the connection but never answers: the start decision, a claim, the wait for `busy`, Take over anyway, a holder's checks. The lease's own CSRF token fetch has the same bound
+- **Bound: 10 s** (`LEASE_FETCH_TIMEOUT_MS`): every lease read (fetch and body) is aborted after 10 s and counts as "can't reach" (retried with a shorter bound, below), so no state waits on a server that accepts the connection but never answers: the start decision, a claim, the wait for `busy`, Take over anyway, a holder's checks. The lease's own CSRF token fetch has the same bound
+- **Retry when ST couldn't be reached** (`0.2.1`): a read that fails with a network error or at its bound is tried again **every 2 s until 20 s after the read started** (`READ_RETRY_DELAY_MS`, `READ_BUDGET_MS`). The first attempt keeps the 10 s bound; each retry is bounded by **5 s** (`READ_RETRY_TIMEOUT_MS`) or the time left, whichever is shorter. That covers a drop of up to about 18 s when reads fail at once, and a hang of up to about 19 s. Why: on mobile data the first read after a pause can go out on a dead connection and hang, or meet a moment without signal, while the server is fine; one such read used to park the holder
+    - **Not retried:** anything ST answered, i.e. 404 (missing), any other status (incl. 401 / 403), a 2xx that isn't valid (`damaged`). These decide at once
+    - The 20 s count the time the attempts and the waits take, each attempt at most its own bound: a page frozen during a read (a phone in the background) still retries when it wakes, and a clock change can't stretch the read
+    - After the 20 s the read is unreadable and the page parks as below (fail closed)
+    - It sits in the file read itself, so every read of either file has it: the start decision, a claim and its verify, the wait for `busy`, a holder's checks, `onForeground()`, resume after a freeze, the re-read before a write (E3). Requests wait (held) meanwhile, and a read in the write queue keeps its place. The pair rule then decides on the read that succeeded
+    - Each retry is logged: file name, attempt, why
 - Unreadable has two park reasons, so the user reads the right text (E9): a network error, the 10 s bound, or a status other than 2xx / 404 parks as **`unreadable`** (can't reach ST); a 2xx answer that isn't valid JSON or has a wrong field parks as **`damaged`** (the file is damaged). Both decide the same way; only the text and the ways out (E9) differ
 - The lease is read through the original `fetch`, never through the wrapper (R1)
 
@@ -35,7 +41,7 @@ Two small JSON files in the ST user's files. Each ST user has their own, so the 
 
 - `POST /api/files/upload` with the CSRF token the lease fetched itself (E6), body `{ "name": "<file name>", "data": "<base64 of the UTF-8 JSON>" }`. ST writes the file atomically (temp file + rename)
 - A write can fail transiently (Windows `EPERM` on the rename, answered as 500). Retry rules: E3
-- Every lease write is bounded like a read (10 s, then aborted). The release marker's `keepalive` upload (E5) is not: nothing waits for it. A write aborted at the bound may still land later: the next re-read finds it (an own pair is verified, not written again; a page that already gave up stays parked, E7)
+- Every lease write has the 10 s bound too (then aborted). The release marker's `keepalive` upload (E5) is not: nothing waits for it. A write aborted at the bound may still land later: the next re-read finds it (an own pair is verified, not written again; a page that already gave up stays parked, E7)
 - Each file stays under 1 KB. No other files are written
 
 ### Lease fields
@@ -95,7 +101,7 @@ No decision uses a clock time from the files: devices' clocks differ. `claimedAt
 
 - **One write in flight at a time** (R24): claims, epoch bumps and `busy` / `active` updates go through one queue in the page. Otherwise an update that read the lease before an epoch bump can write the old epoch back
 - **Every update re-reads first** and writes only if the lease still holds this page's pair (E2). Pair changed → park (`lost`) at once; unknown format → park (`unknownFormat`) at once. An unreadable or missing (404) lease may be transient: it counts as a failed attempt (below)
-- **Bounded retry** (R7): a failed write (e.g. Windows `EPERM`, answered as 500) is retried after a random 100–200 ms, at most 3 attempts in total, re-reading before each; an unreadable or missing re-read counts as a failed attempt. If the last attempt's re-read was unreadable or missing, the page parks (`unreadable` or `damaged`, or `lost` for a missing lease), whatever the write type. When all 3 attempts fail at the write:
+- **Bounded retry** (R7): a failed write (e.g. Windows `EPERM`, answered as 500) is retried after a random 100–200 ms, at most 3 attempts in total, re-reading before each; an unreadable or missing re-read counts as a failed attempt (a re-read that can't reach ST has its own retries first, E2). If the last attempt's re-read was unreadable or missing, the page parks (`unreadable` or `damaged`, or `lost` for a missing lease), whatever the write type. When all 3 attempts fail at the write:
     - **claim (incl. Take over anyway) or epoch bump** → the page isn't holder: it parks (`error`: the reads worked, the writes didn't; E9 offers Refresh, Take over anyway and Turn off protection). A claim or bump whose last write got no answer (network error, the 10 s bound) parks as `unreadable` (can't reach) instead, and so does Take over anyway whose own first read couldn't reach ST
     - **`active`** → the page stays holder; logged (only reopening the chat after a takeover is affected)
     - **`busy: true`** → see below; a `busy: false` stays pending as for `busy: false` (the failed write may still have landed)
@@ -181,6 +187,8 @@ Wraps `window.fetch`, `XMLHttpRequest.prototype.open` / `send` and `navigator.se
 | Holder, non-`GET`, not allowlisted | Re-reads the lease first (pair check); sent only if still holder, else the page parks and holds it |
 | Holder, `GET` or allowlisted | Sent if the last lease read is at most 2 s old; otherwise re-read first, as above (R5, R21) |
 | Parked | **Held** (R2): never sent, never refused |
+
+A re-read that can't reach ST is retried first (E2): the request waits, and the page parks only after the last attempt.
 
 - **Exempts nothing** (R1): no request passes by URL while parked. The lease's own reads and writes use the original `fetch` captured at install, so they never pass through the wrapper
 - **Held** fetches stay pending; only their path and reject function are kept, never the request, so nothing can send one later. Held XHRs are never sent and never complete (refusing breaks ST's startup)
@@ -362,9 +370,9 @@ The page never sends ST's CSRF token in a message. For the background release, K
 
 ### Versions
 
-- **`LEASE_VERSION`** (integer, in `session-lease.js`): bumped on every change to lease behavior or to this contract. The app compares it; it never parses `manifest.json`'s version
+- **`LEASE_VERSION`** (integer, in `session-lease.js`): bumped on every change to lease behavior or to this contract. The app compares it; it never parses `manifest.json`'s version. Currently **2**: `0.2.1` added the read retry (E2), a lease behavior change; names, messages and files are unchanged, so `format` stays 1
 - **`format`** (E2): bumped only when the files change incompatibly
-- **`manifest.json` version** (`MAJOR.MINOR.PATCH`): the release shown to users; this spec ships as `0.2.0`
+- **`manifest.json` version** (`MAJOR.MINOR.PATCH`): the release shown to users; this spec shipped as `0.2.0`; the read retry (E2) ships as `0.2.1`
 - **Release candidates and tags:** see `CLAUDE.md` → Versioning
 
 ### Names
@@ -415,7 +423,8 @@ The app's own `window.__ttBridge` is not part of this contract.
 | Take over anyway over an unknown (newer) `format` | The file is rewritten in this copy's format. Pages of the newer copy read it if they still know that format; the older copy keeps working until it updates | Update the outdated side (E2) |
 | A tab with protection off (E4) | It writes like a page without the lease: it can save over newer changes from other devices, and no other page knows it is writing (it holds no lease and parks nobody). The banner stays visible and asks for a report | — (the user's last resort after the warning); a server plugin could refuse its writes |
 | A duplicated tab copies `sessionStorage`, so a duplicate of a tab with protection off is off too | Two unprotected tabs; both show the banner | — (Turn protection back on in each) |
-| A server that accepts the connection but never answers | Each lease read or write waits up to 10 s, then counts as "can't reach" (`unreadable`, with its ways out, E2). A claim whose three writes all hang can take about 30 s to show them; a write aborted at the bound can still land later (found by the next re-read) | — (the bound, E2) |
+| A server that accepts the connection but never answers | A lease read takes up to 20 s (its retries, E2), a write up to 10 s, before it counts as "can't reach" (`unreadable`, with its ways out). A claim whose three writes all hang can take about 30 s to show them; a lease write whose re-reads can't reach ST, about 60 s (three attempts of one read each); Take over anyway with ST down the whole time, about 80 s (its first read comes on top; up to about 110 s when its writes hang too). A write aborted at the bound can still land later (found by the next re-read) | — (the bounds, E2) |
+| A connection that stays down longer than a read's retries (about 18 s, E2) | The page parks (`unreadable`) at 20 s, its requests held until then without a notice; it doesn't come back by itself: Refresh or Use here once the server is reachable | — (fail closed, E2) |
 
 ## 14. Tests
 
@@ -435,6 +444,7 @@ The app's own `window.__ttBridge` is not part of this contract.
 - `busy`: generation requests sent only after `busy: true` is confirmed, `AbortError` and `replyNotStarted` when it can't be written, cleared only when the response is over and then a chat save started after that end has completed (any status) or at the 3 s bound, a new reply during the wait, parked during the wait, overlapping generations, the headers fallback, writes behind the page's own bump (E8)
 - `claim` also: a claimer waiting on `busy` claims only after the holder's chat save (E8)
 - `csrf`: the lease's own CSRF token, fetched again once on 403, a hung token fetch ended at the 10 s bound; ST's `/csrf-token` ordered after it (E6)
+- `read-retry`: the read retry (E2): a network error or a timeout, then an answer → no park (failing at once for 3 s and 15 s, a hang of 12 s); failing for 25 s or hanging for 30 s → `unreadable` at 20 s; the bounds; a frozen page or a changed clock; nothing ST answered is retried; requests wait meanwhile; the pair rule after a retried read; no write cuts in; start, verify, `onForeground`, resume
 - `timeout`: the 10 s lease I/O bound: a hung read at start (`unreadable`, ways out), a hung write in a claim (`unreadable`, not `error`), a write that lands after its timeout (found by the re-read; after the page gave up it stays parked), a hung read in the wait for `busy`, Take over anyway with ST not answering (E2, E3)
 - `foreground`: `onForeground` for a holder (bump that invalidates its own marker) and a parked page (claims only a released or missing lease); always one `leaseState`, unchanged too (E11, app A5)
 - `instance`: one instance per page, main frame only, never on the login page, frozen `window.__ttLease` with the contract's members, defined before the wrapper (an install error leaves working buttons), desktop-only release wiring, a prerendered page never decides and reloads when shown, `index.js` versions match (E4, E11)
@@ -466,7 +476,9 @@ The app's own `window.__ttBridge` is not part of this contract.
 - [x] Damaged lease file: "The lease file is damaged"; Take over anyway (warning, Cancel, confirm) → holder, the other tab parks. Unknown format: Refresh, then Take over anyway → format 1, marker repaired, other tabs park as held. Writes that keep failing (lease file locked): "Something went wrong"; Refresh after the lock is gone parks normally
 - [x] Take over anyway during a reply: offered at 10 s, the claim lands right after the tap; the other device's reply is lost (its save held)
 - [x] Turn off protection: warning, banner, requests go through unwrapped, the lease files untouched; Refresh → still off; other tabs protected; Turn protection back on → protected, parks or claims normally
-- [x] Server unreachable: "Can't reach SillyTavern" (not the damaged text); Take over anyway while down stays `unreadable`. Server paused (accepts, never answers): "Can't reach SillyTavern" after about 10 s
+- [x] Server unreachable: "Can't reach SillyTavern" (not the damaged text); Take over anyway while down stays `unreadable`. Server paused (accepts, never answers): "Can't reach SillyTavern" after about 10 s (20 s since `0.2.1`)
+- [x] `0.2.1`, read retry: a holder whose network drops for a moment around a check (DevTools: offline for 3 s and 15 s; Slow 3G; a server paused for 12 s) logs `lease read retry`, stays holder and sends the waiting request; offline for 25 s or paused for 30 s parks at 20 s (`unreadable`) with every way out, and Refresh recovers once online
+- [x] `0.2.1`, re-run on the retry code: start decision, Use here, return (`onForeground()`), a takeover while away, the two-page test
 - [ ] Prerender: after a release, a typed address that Chrome prerendered (`activationStart` above 0) reloads when shown and becomes holder with no click. Not reproduced: Chrome didn't prerender in any try (unit-tested, `instance`)
 - [x] Model connection restored after a Use here reload; not pressed after an automatic claim at start. A backend that can't connect (not the Custom source, which bypasses its check): one `notConnected` toast within about 10 s
 - [x] The app's checks: app spec checklist (A10 against `v0.2.0-rc.4`, its scrim actions against `v0.2.0-rc.5`)

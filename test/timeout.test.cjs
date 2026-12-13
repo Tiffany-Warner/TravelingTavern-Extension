@@ -30,11 +30,13 @@ test('the bound is 10 s, and a request that answers clears its timer', async () 
 
 test('hung lease read at start: waits, then parks as unreadable (can’t reach) with its ways out', async () => {
     const h = createHarness({ files: { [LEASE]: leaseFile({ holder: 'page-b' }) } });
-    h.server.hangLeaseReads = 1;
+    h.server.hangLeaseReads = 3;
     const start = track(h.lease.start());
-    await flush(5);
-    assert.strictEqual(start.settled(), false, 'still deciding while ST hasn’t answered');
-    assert.strictEqual(h.fireTimeouts(), 1);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        await flush(5);
+        assert.strictEqual(start.settled(), false, 'still deciding while ST hasn’t answered');
+        assert.strictEqual(h.fireTimeouts(), 1);
+    }
     await flush(5);
     assert.deepStrictEqual(start.result().value, { status: 'parked', reason: 'unreadable' });
     assert.deepStrictEqual(h.lease.actions(), ['useHere', 'refresh', 'takeOverAnyway', 'turnOffProtection']);
@@ -82,7 +84,7 @@ test('busy wait: a hung read is one wait step (still waiting), the claim goes on
     h.server.onSleep = (ms) => {
         if (ms !== BUSY_WAIT_INTERVAL_MS) return;
         steps++;
-        if (steps === 2) h.server.hangLeaseReads = 1;
+        if (steps === 2) h.server.hangLeaseReads = 3;
         if (steps === 4) h.setFile(LEASE, leaseFile({ holder: 'page-b', epoch: 3, busy: false }));
     };
     const outcome = await settle(h, h.lease.useHere());

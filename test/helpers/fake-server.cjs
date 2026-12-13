@@ -23,6 +23,8 @@ function createHarness({ files = {}, storage = { [lease.STORAGE_KEYS.tabId]: 'pa
         offline: false,
         /** Number of upcoming lease-file reads answered 500 (transient). */
         failLeaseReads: 0,
+        /** Number of upcoming lease-file reads that fail with a network error (transient). */
+        dropLeaseReads: 0,
         /** Number of upcoming lease-file reads answered 404 (transient). */
         missingLeaseReads: 0,
         /** Number of upcoming uploads answered 500 without writing (Windows EPERM). */
@@ -122,6 +124,10 @@ function createHarness({ files = {}, storage = { [lease.STORAGE_KEYS.tabId]: 'pa
             server.leaseReads++;
             if (server.onLeaseRead) server.onLeaseRead();
         }
+        if (name === lease.LEASE_FILE && server.dropLeaseReads > 0) {
+            server.dropLeaseReads--;
+            throw new TypeError('Failed to fetch');
+        }
         if (name === lease.LEASE_FILE && server.failLeaseReads > 0) {
             server.failLeaseReads--;
             return new Response('error', { status: 500 });
@@ -197,6 +203,8 @@ function createHarness({ files = {}, storage = { [lease.STORAGE_KEYS.tabId]: 'pa
         newPage,
         /** The fake server's fetch (a page's original fetch). */
         fetch: fakeFetch,
+        /** The pages' clock (ms). */
+        now: () => clock,
         /** Moves the pages' clock forward without a sleep. */
         advance: (ms) => { clock += ms; },
         server,
@@ -204,14 +212,17 @@ function createHarness({ files = {}, storage = { [lease.STORAGE_KEYS.tabId]: 'pa
         sleeps,
         logs,
         maxInFlight: () => maxInFlight,
-        /** Fires the pending lease I/O timeouts (as if 10 s passed); returns how many fired. */
+        /** Fires the pending lease I/O timeouts (the clock moves on by the longest); returns how many fired. */
         fireTimeouts: () => {
-            const due = Array.from(timers.entries()).filter(([, t]) => t.ms === lease.LEASE_FETCH_TIMEOUT_MS);
+            const due = Array.from(timers.entries());
+            clock += Math.max(0, ...due.map(([, t]) => t.ms));
             for (const [id, t] of due) { timers.delete(id); t.fn(); }
             return due.length;
         },
         /** Lease I/O timeouts waiting to fire. */
-        pendingTimeouts: () => Array.from(timers.values()).filter((t) => t.ms === lease.LEASE_FETCH_TIMEOUT_MS).length,
+        pendingTimeouts: () => timers.size,
+        /** The bounds (ms) of the lease I/O waiting now. */
+        pendingBounds: () => Array.from(timers.values()).map((t) => t.ms),
         /** Lease writes only (not the release marker). */
         leaseUploads: () => uploads.filter((u) => u.name === lease.LEASE_FILE),
         /** The lease file as stored, parsed. */
