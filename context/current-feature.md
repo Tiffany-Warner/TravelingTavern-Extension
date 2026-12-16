@@ -1,5 +1,23 @@
 # Current Feature
 
+## Chat-load guard `v0.2.2`
+
+**Status:** built and tested on `fix/chat-load-guard`, not committed; next the owner's OK to commit, merge into `dev` and tag `v0.2.2-rc.1`
+**Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E16; E6, E7, E9, E11, E12, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
+
+**Why:** a failed load of the open chat makes SillyTavern save the greeting over the whole chat file (confirmed 2026-12-13, ST 1.19.1).
+
+**Change (owner decisions 2026-12-13 and 2026-12-15):** a failed load of the open chat (matched by body and ST's context when sent) marks the page; while marked every chat save is held; the first held save reports `chatNotLoaded` (Refresh, Turn off protection) and the page stays guarded until a reload. Lease file untouched. `LEASE_VERSION` 3, `format` 1, release `0.2.2`; `CLAUDE.md` Hard Rule extended.
+
+1. [x] Step 1: ST 1.19.1 source checked; group network error and other callers reported; open-chat matching approved
+2. [x] Code, unit tests (`test/chat-load-guard.test.cjs`), spec, source notes, `CLAUDE.md`
+3. [x] Manual checks on a second instance of the test install (E14 `0.2.2` item)
+4. [ ] Commit, merge into `dev`, push, tag **`v0.2.2-rc.1`**
+5. [ ] App 1.1.1 re-pins `v0.2.2-rc.1` (separate session)
+6. [ ] Release 0.2.2: PR `dev` → `main`, tag `v0.2.2`, merge `main` back into `dev`
+
+---
+
 ## Lease read retry `v0.2.1`
 
 **Status:** `v0.2.1` released (squash merge `e98725e` on `main`, tag `v0.2.1`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.1`
@@ -46,6 +64,13 @@
 
 ## History
 
+### 2026-12-15 — Chat-load guard (for `v0.2.2-rc.1`)
+- When SillyTavern's load of the open chat fails (network error, non-2xx, a body that breaks off), it adds the greeting and saves, replacing the whole chat file (with the matching `integrity` after a re-read, so its own check passes). The wrapper now marks the page on such a failure and holds every chat save while marked; the first held save shows `chatNotLoaded` ("This chat didn't load": Refresh, Turn off protection). Once a save is held the page stays guarded until a reload; the lease file isn't touched
+- Owner decisions: page-level mark; loads matched to the open chat by body and ST's context when sent (ST's own `renamePastChats` and Memory Books read other chats); an unreadable body or no context marks but never clears; an abort never marks. Group chats: a network error saves nothing at once, but the next save would; it's held too
+- Not guarded (E13): ST answering 200 `{}` when its own read throws; an extension reading the open chat itself can set or clear the mark; a message typed into the broken page is lost on Refresh
+- Verified in headless Chrome on a second instance of the test install with its own data: a blocked load (open and re-read), offline during the load, a new chat, a reply and its save, a takeover during a reply (waits for the reply and its save: the `trackBody` change), two pages, Turn off protection. 429 / 502 / 500 and a broken-off body unit-tested only. The app: not yet (its 1.1.1 re-pins rc.1)
+- `manifest.json` and `EXTENSION_VERSION` `0.2.2`, `LEASE_VERSION` 3, `format` 1
+
 ### 2026-12-13 — Lease read retry (for `v0.2.1-rc.1`)
 - On mobile data one failed lease read parked the holder as `unreadable` although the server was fine. A lease file read that can't reach SillyTavern (network error, timeout) is now tried again every 2 s until 20 s after it started (first attempt bounded at 10 s, each retry at 5 s or the time left), then parks as before. Anything SillyTavern answered still decides at once; requests stay held meanwhile; writes unchanged
 - Owner decision: a time budget, not a count (3 attempts 1 s apart parked after 2 s when reads fail at once). Each attempt uses up at most its own bound, so a page frozen mid-read still retries on waking
@@ -56,11 +81,5 @@
 ### 2026-11-28 — README: the Connect press after a takeover
 - README's "What you'll see" now says that after a takeover the page presses SillyTavern's Connect button once if no model is connected, without changing Auto-connect (spec E10: after Use here, Take over anyway or the app's takeover, not on a normal load or an automatic claim)
 - Docs only: no code change, no version bump, `LEASE_VERSION` 1
-
-### 2026-11-23 — Release 0.2.0: E14 complete, README, version
-- E14 run on `v0.2.0-rc.4`; the items rc.5 touched (2, 3, 4 incl. a background holder, 6, 7, 8, 13–18) and its new checks (damaged, unknown format, failing writes, Take over anyway during a reply, Turn off protection, unreachable and hung server) re-run on `v0.2.0-rc.5`; the rest carried over (wrapper and file handling unchanged). Results outside the repo. The app: A10 against rc.4, its scrim actions against rc.5
-- README rewritten: what it does and why, install (per ST user on the server), the overlay and the ways out with three screenshots from the test install, toasts, the app, limits in plain words, bug reports, technical details. E13 gained two rows found in the run (a tab closed mid-claim leaves no marker; closing a parked tab with a held chat save shows ST's "Leave site?")
-- `manifest.json` and `EXTENSION_VERSION` `0.2.0`; `LEASE_VERSION` 1, `format` 1 (owner: first release). No code change
-- Unverified: a real Chrome prerender (never reproduced; unit-tested); Chrome's proactive discards (E13)
 
 Older entries: `context/history.md`
