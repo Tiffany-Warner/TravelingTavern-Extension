@@ -21,6 +21,7 @@ const ACTIONS = {
     error: ['refresh', 'takeOverAnyway', 'turnOffProtection'],
     unknownFormat: ['refresh', 'takeOverAnyway', 'turnOffProtection'],
     reloadPending: ['refresh'],
+    chatNotLoaded: ['refresh', 'turnOffProtection'],
 };
 
 test('overlay: nothing for the holder or when off; the spec’s texts, spinner and buttons for every parked reason', async () => {
@@ -38,6 +39,7 @@ test('overlay: nothing for the holder or when off; the spec’s texts, spinner a
         error: ['Something went wrong', false],
         unknownFormat: ['Update needed', false],
         reloadPending: ['Reload needed', false],
+        chatNotLoaded: ["This chat didn't load", false],
     };
     for (const [reason, [title, spinner]] of Object.entries(expected)) {
         const content = overlayContent({ type: 'leaseState', state: 'parked', reason, actions: ACTIONS[reason] });

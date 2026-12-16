@@ -20,12 +20,13 @@ test('actionsFor: every reason, primary first; every error state has Refresh and
         error: ['refresh', 'takeOverAnyway', 'turnOffProtection'],
         unknownFormat: ['refresh', 'takeOverAnyway', 'turnOffProtection'],
         reloadPending: ['refresh'],
+        chatNotLoaded: ['refresh', 'turnOffProtection'],
     };
     assert.deepStrictEqual(Object.keys(expected).sort(), Object.values(PARK_REASON).sort(), 'every reason is covered');
     for (const [reason, actions] of Object.entries(expected)) {
         assert.deepStrictEqual(actionsFor(reason, 0), actions, reason);
     }
-    for (const reason of ['unreadable', 'damaged', 'error', 'unknownFormat', 'reloadPending']) {
+    for (const reason of ['unreadable', 'damaged', 'error', 'unknownFormat', 'reloadPending', 'chatNotLoaded']) {
         assert.ok(actionsFor(reason, 0).includes('refresh'), reason + ': a way back in');
     }
 });

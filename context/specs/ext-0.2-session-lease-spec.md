@@ -199,6 +199,7 @@ A re-read that can't reach ST is retried first (E2): the request waits, and the 
 - **Fail closed** (R11): a lease read that fails parks the page and holds the request
 - **Allowlist** (R21): read-only `POST` endpoints, each confirmed read-only in ST's source for every tested ST version, kept in a named constant. Confirmed for 1.19.0 and 1.19.1 (E15): `/api/settings/get`, `/api/characters/all`, `/api/characters/get`, `/api/groups/all`, `/api/chats/get`, `/api/chats/group/get`, `/api/chats/recent`, `/api/worldinfo/get`, `/api/avatars/get`, `/api/backgrounds/folders`, `/api/image-metadata/all`, `/api/secrets/read`, `/api/stats/get`, `/api/sd/comfy/workflows`, `/api/tokenizers/*/encode`, `/api/tokenizers/*/count` (`*` is one path segment). **Not** `/api/backgrounds/all`: it rewrites `image-metadata.json`. Anything not listed is checked. Allowlisted requests are still held while parked. On an untested ST version the allowlist is off (E12)
 - **Before the extension loads** (desktop) ST sends only reads (`/csrf-token`, `/version`, `/api/secrets/read`, `/api/settings/get`, `/api/extensions/discover`). In the app the bundled copy is installed at document start, before any of them
+- **Chat-load guard** (E16): in a holder, a chat save is also held while the open chat's last load failed; `sendBeacon` to a chat-save path is refused then
 - **WebSockets** (R31, checked, E15): ST 1.19.0 / 1.19.1 has no WebSocket endpoint and opens none; streaming reads fetch bodies; no `sendBeacon`, workers or form posts. Third-party extensions and server plugins could still open one (E13)
 
 ## 7. Parking and Reloads
@@ -206,7 +207,7 @@ A re-read that can't reach ST is retried first (E2): the request waits, and the 
 - **A page becomes writable only through a fresh load that holds the lease** (R4): the start decision (E4) is the only place a page unparks. A page that lost the lease never re-claims by itself; it offers Use here, which claims and reloads. **Second exception, the user's:** a tab with protection off (E4) writes without the lease, but only from a fresh load after the user's tap and warning
 - **One exception: resume after a freeze** (E5): a page that released on `freeze` holds again without a fresh load when the lease still holds its exact pair (no other page claimed since, so its data is still the newest). It still bumps and verifies first; requests wait for that check
 - Parking is immediate: from that moment every new server-data request is held
-- **Before any reload, abort only held chat saves** (R3): held `/api/chats/save` and `/api/chats/group/save` are rejected with an `AbortError`, so ST's `isChatSaving` clears and its `beforeunload` doesn't block the reload with "Leave site?". These paths are a named constant (E15). **Then wait one task (`setTimeout(0)`) before reloading:** ST clears the flag in its save handlers, which run only after the rejection; reloading at once lets `beforeunload` cancel the reload
+- **Before any reload, abort only held chat saves** (R3): held `/api/chats/save` and `/api/chats/group/save` are rejected with an `AbortError`, so ST's `isChatSaving` clears and its `beforeunload` doesn't block the reload with "Leave site?". These paths are a named constant (E15). Chat saves the chat-load guard held (E16) are aborted the same way. **Then wait one task (`setTimeout(0)`) before reloading:** ST clears the flag in its save handlers, which run only after the rejection; reloading at once lets `beforeunload` cancel the reload
 - **A reload that didn't happen** (cancelled by `beforeunload` or the user): a page still alive **2.5 s** later parks as `reloadPending` (E9), never stays in `claiming`; its **Refresh** button reloads again (E9). No new claim: the fresh load decides (E4)
 - **Held reads are never aborted:** an extension that sees a failed read may write a default file (Memory Books does). They stay pending until the page unloads
 - No held request is ever sent, before or after a reload
@@ -260,6 +261,7 @@ Shown by `index.js` from `tt-lease` events of type `leaseState` (E11). **Overlay
 | `error` | Something went wrong | TravelingTavern couldn't update its lease file. Nothing is saved from this page. | Refresh, Take over anyway, Turn off protection |
 | `unknownFormat` | Update needed | Update the TravelingTavern extension to use SillyTavern here. | Refresh, Take over anyway, Turn off protection |
 | `reloadPending` | Reload needed | Reload this page to finish taking over. | Refresh |
+| `chatNotLoaded` | This chat didn't load | Saving now could replace the whole chat on your SillyTavern, so nothing was saved. Refresh to load it again. | Refresh, Turn off protection |
 
 **Warning texts**
 
@@ -326,12 +328,12 @@ Posted as JSON strings to the app's `TravelingTavern` listener, main frame only,
 | Field | Type | Meaning |
 |---|---|---|
 | `state` | `"holder"`, `"parked"` or `"off"` | `"off"`: protection is off in this tab (E4); the other fields are `null` / `false`, `actions` is `["turnProtectionOn"]` |
-| `reason` | string or `null` | `null` when holder. Parked: `"held"` (another page holds the lease), `"lost"` (this page lost it), `"claiming"`, `"waitingForReply"` (claiming, waiting for the other page's `busy` to clear: R29), `"lostRace"` (another page claimed first), `"unreadable"` (a lease file couldn't be fetched: ST unreachable), `"damaged"` (a lease file answered 2xx but isn't valid: E2), `"error"` (lease writes kept failing while reads worked, or a lease-code error: E3), `"unknownFormat"` (a lease file in a newer format: this page's own copy is outdated, so in the app's page the app needs an update: E2), `"reloadPending"` (the reload after a claim didn't happen: E7) |
+| `reason` | string or `null` | `null` when holder. Parked: `"held"` (another page holds the lease), `"lost"` (this page lost it), `"claiming"`, `"waitingForReply"` (claiming, waiting for the other page's `busy` to clear: R29), `"lostRace"` (another page claimed first), `"unreadable"` (a lease file couldn't be fetched: ST unreachable), `"damaged"` (a lease file answered 2xx but isn't valid: E2), `"error"` (lease writes kept failing while reads worked, or a lease-code error: E3), `"unknownFormat"` (a lease file in a newer format: this page's own copy is outdated, so in the app's page the app needs an update: E2), `"reloadPending"` (the reload after a claim didn't happen: E7), `"chatNotLoaded"` (the open chat didn't load and a chat save was held: E16; the page is still holder in the lease file, `epoch` is the one it holds) |
 | `pageId` | string or `null` | This load's `holder` id (`<tab id>.<load id>`); `null` when off |
 | `epoch` | integer or `null` | The epoch this page holds; `null` if it never held the lease in this load |
 | `busy` | boolean | This page is generating a reply or waiting for its chat save (E8), with `busy: true` in the lease |
 | `connected` | boolean | ST is connected to a model (`onlineStatus` isn't `no_connection`); the app shows its notice when a holder reports `false` after a takeover (E10, A7) |
-| `actions` | array of strings | The ways out offered now, primary first: `"useHere"`, `"refresh"`, `"takeOverAnyway"`, `"turnOffProtection"`, or `"turnProtectionOn"` when off. Each calls the `window.__ttLease` member of the same name. Per reason: E9's table; `[]` for a holder and while `claiming`; `waitingForReply` gets `["takeOverAnyway"]` after 10 s. Readers ignore values they don't know |
+| `actions` | array of strings | The ways out offered now, primary first: `"useHere"`, `"refresh"`, `"takeOverAnyway"`, `"turnOffProtection"`, or `"turnProtectionOn"` when off. Each calls the `window.__ttLease` member of the same name. Per reason: E9's table (`chatNotLoaded`: `["refresh", "turnOffProtection"]`); `[]` for a holder and while `claiming`; `waitingForReply` gets `["takeOverAnyway"]` after 10 s. Readers ignore values they don't know |
 | `origin` | string | `location.origin`, where Kotlin reads the lease files and sends its release |
 
 **`leaseInfo`**: once per page load after the start decision, and again whenever `tt-extension-ready` fires.
@@ -370,9 +372,9 @@ The page never sends ST's CSRF token in a message. For the background release, K
 
 ### Versions
 
-- **`LEASE_VERSION`** (integer, in `session-lease.js`): bumped on every change to lease behavior or to this contract. The app compares it; it never parses `manifest.json`'s version. Currently **2**: `0.2.1` added the read retry (E2), a lease behavior change; names, messages and files are unchanged, so `format` stays 1
+- **`LEASE_VERSION`** (integer, in `session-lease.js`): bumped on every change to lease behavior or to this contract. The app compares it; it never parses `manifest.json`'s version. Currently **3**: `0.2.2` added the chat-load guard (E16) and the `leaseState.reason` `chatNotLoaded`. **2**: `0.2.1` added the read retry (E2). The files are unchanged, so `format` stays 1
 - **`format`** (E2): bumped only when the files change incompatibly
-- **`manifest.json` version** (`MAJOR.MINOR.PATCH`): the release shown to users; this spec shipped as `0.2.0`; the read retry (E2) ships as `0.2.1`
+- **`manifest.json` version** (`MAJOR.MINOR.PATCH`): the release shown to users; this spec shipped as `0.2.0`; the read retry (E2) ships as `0.2.1`; the chat-load guard (E16) as `0.2.2`
 - **Release candidates and tags:** see `CLAUDE.md` → Versioning
 
 ### Names
@@ -390,9 +392,9 @@ The app's own `window.__ttBridge` is not part of this contract.
 ## 12. Version Check
 
 - `TESTED_ST_VERSIONS` in `session-lease.js`: the ST versions this lease was tested against, starting with **1.19.0 and 1.19.1** (the spike). Read from ST's `/version` at start
-- The lease depends on ST's names in four lists: the allowlist (E6), the chat-save paths (aborted before a reload, E7; ending the save wait, E8), the generation endpoints (E8) and the connect buttons (E10). Everything else is held or checked whatever its name
+- The lease depends on ST's names in five lists: the allowlist (E6), the chat-save paths (aborted before a reload, E7; ending the save wait, E8; held by the chat-load guard, E16), the chat-load paths and the context fields that match them to the open chat (E16), the generation endpoints (E8) and the connect buttons (E10). Everything else is held or checked whatever its name
 - **Untested ST version:** the allowlist is turned off (every request is checked: slower, never less safe); `leaseInfo.untestedServer` is `true`; desktop (`index.js`, from the `leaseInfo` event) shows one toast, without a title: "TravelingTavern hasn't been tested with this SillyTavern version." Only on a holder page (on a parked page it would sit behind the overlay), once per ST version per browser (the version shown is remembered in `localStorage`; if storage is blocked, it shows again on the next load). Chat-save and generation paths stay as they are: if ST renamed them, a reload may show "Leave site?", `busy` clears only at the 3 s bound after each reply, or a takeover may not wait for a reply; the checklist (E14) catches all three before the version is added
-- On every ST release: re-check the four lists in ST's source (`ext-0.2-st-source-notes.md`), run the checklist on the test install, then add the version
+- On every ST release: re-check the five lists in ST's source (`ext-0.2-st-source-notes.md`), run the checklist on the test install, then add the version
 
 ## 13. Known Limits
 
@@ -424,6 +426,9 @@ The app's own `window.__ttBridge` is not part of this contract.
 | A tab with protection off (E4) | It writes like a page without the lease: it can save over newer changes from other devices, and no other page knows it is writing (it holds no lease and parks nobody). The banner stays visible and asks for a report | — (the user's last resort after the warning); a server plugin could refuse its writes |
 | A duplicated tab copies `sessionStorage`, so a duplicate of a tab with protection off is off too | Two unprotected tabs; both show the banner | — (Turn protection back on in each) |
 | A server that accepts the connection but never answers | A lease read takes up to 20 s (its retries, E2), a write up to 10 s, before it counts as "can't reach" (`unreadable`, with its ways out). A claim whose three writes all hang can take about 30 s to show them; a lease write whose re-reads can't reach ST, about 60 s (three attempts of one read each); Take over anyway with ST down the whole time, about 80 s (its first read comes on top; up to about 110 s when its writes hang too). A write aborted at the bound can still land later (found by the next re-read) | — (the bounds, E2) |
+| ST's `/api/chats/get` answers 200 with `{}` when its own read of the chat throws (its `catch`, E15) | The page can't tell it from a new, empty chat: not guarded (E16); ST adds the greeting and saves over the file | ST answering an error; a server plugin |
+| An extension that reads the open chat itself (E16 matches loads by chat, not by caller) | Its failed read marks the page (a save is then held and `chatNotLoaded` shown although ST's own load worked: Refresh fixes it); its successful read clears a mark no save was held for yet | Telling ST's own load apart, if it is ever seen |
+| A message typed into a page showing `chatNotLoaded` (E16) | Lost on Refresh (its save was held); far less than the whole chat | — (by design) |
 | A connection that stays down longer than a read's retries (about 18 s, E2) | The page parks (`unreadable`) at 20 s, its requests held until then without a notice; it doesn't come back by itself: Refresh or Use here once the server is reachable | — (fail closed, E2) |
 
 ## 14. Tests
@@ -452,6 +457,7 @@ The app's own `window.__ttBridge` is not part of this contract.
 - `overlay`: what `index.js` shows for each report: overlay texts and buttons per reason (from `actions`), damaged vs unreachable, the 10 s line, the warning step, the banner, toasts (E9, E10, E12)
 - `reopen`: the reopen flag, character reopen and its guards, group and deleted character → start screen, recording `active` (incl. behind the page's own bump) (E4)
 - `connect`: connect press only after Use here / onForeground and only while not connected or connecting, button by `main_api`, `notConnected` after the 10 s wait, `connected` tracking, hooks on desktop and at document start, incl. a context that throws on `load` and works one task later (E10)
+- `chat-load-guard`: a failed load of the open chat (network, 500, 502, 429, a body that breaks off) holds the next chat save, never sent, `chatNotLoaded` reported once with Refresh and Turn off protection, the lease file untouched; a later successful load clears the mark only before a save was held; a held save stays held and is aborted before a reload; a save with the chat's matching `integrity` is held too; successful and new-chat loads mark nothing; off mode; group chats, incl. the network error that saves only later; another chat's failed load doesn't mark and its successful load doesn't clear; an unreadable body or no context marks but doesn't clear; an abort or a failure while unloading doesn't mark; synchronous XHR and `sendBeacon`; other requests pass (E16)
 - `setup`: `manifest.json` points at `index.js`
 
 **Manual checklist, on the separate test install only** (never the real server: `CLAUDE.md` Hard Rules). Throwaway persona, lorebook, character and chat; Memory Books installed.
@@ -481,8 +487,31 @@ The app's own `window.__ttBridge` is not part of this contract.
 - [x] `0.2.1`, re-run on the retry code: start decision, Use here, return (`onForeground()`), a takeover while away, the two-page test
 - [ ] Prerender: after a release, a typed address that Chrome prerendered (`activationStart` above 0) reloads when shown and becomes holder with no click. Not reproduced: Chrome didn't prerender in any try (unit-tested, `instance`)
 - [x] Model connection restored after a Use here reload; not pressed after an automatic claim at start. A backend that can't connect (not the Custom source, which bypasses its check): one `notConnected` toast within about 10 s
+- [x] `0.2.2`, chat-load guard (E16), in headless Chrome on a second instance of the test install: `/api/chats/get` blocked (DevTools), a chat of about 10 invented messages opened → "This chat didn't load", file on disk unchanged; block removed, Refresh → the full chat. Offline during the load, online, a message sent → still held, file unchanged. The same on a re-read (the chat open, a reload of it that fails). A new chat, a normal open, a reply and its save, Use here during a reply ("Finishing a reply…", the claim only after the reply and its save, full reply in the file), the two-page test, the wrapper items above → unchanged. Turn off protection from the overlay → warning, then off mode
 - [x] The app's checks: app spec checklist (A10 against `v0.2.0-rc.4`, its scrim actions against `v0.2.0-rc.5`)
 
 ## 15. Verified in SillyTavern's source
 
 Source findings per ST version: `ext-0.2-st-source-notes.md`. Re-check them on every ST release (E12).
+
+## 16. Chat-Load Guard
+
+**Why** (ST 1.19.1, E15): when ST's load of the open chat fails, ST treats the chat as empty, adds the greeting and saves, and that save **replaces the whole chat file** with the greeting. ST shows no error (its backups keep the old copy). The lease can't prevent this by itself: a load is a read, and a failure during it (a drop mid-download, a proxy's 502 / 504, a 429) passes the lease's checks.
+
+- **Character chats:** `getChat()` (`public/script.js`) throws on a non-2xx answer, a network error or a body that can't be read; its `catch` calls `getChatResult()`, which finds the chat empty (`selectCharacterById`, `openCharacterChat`, `doNewChat` and `reloadCurrentChatUnsafe()` cleared it), adds the greeting and calls `saveChatConditional()` → `/api/chats/save`. After an open (`chat_metadata = {}`) the save carries no `integrity`, so the server skips its check; after a re-read (`reloadCurrentChatUnsafe()`, which the app uses on every return, keeps `chat_metadata`) it carries the chat's **matching** `integrity`, so the check passes
+- **Group chats:** `getGroupChat()` (`public/scripts/group-chats.js`) loads through `loadGroupChat()`. A non-2xx answer returns `[]`: the chat counts as new, the members' greetings are added and `saveGroupChat()` → `/api/chats/group/save` runs (before the loaded `chat_metadata` is applied, so with `integrity` as above). A **network error** throws out of `getGroupChat()` (no `catch`): nothing is saved then, but the page keeps the cleared chat and its next chat save (the user's next message) replaces the file
+- If that save fails too (offline), the page keeps the greeting-only chat and its next save does the same
+
+**Rule**
+
+- **Mark:** the wrapper watches chat loads (`/api/chats/get`, `/api/chats/group/get`, named constants). A load is **of the open chat** when, as ST sends it, its JSON body matches ST's context (a fresh `getContext()`): a character chat's `file_name` and `avatar_url` equal `getCurrentChatId()` and the selected character's `avatar`; a group chat's `id` equals `getCurrentChatId()` while a group is open. ST sets the chat it opens before it loads it, so an open, a new chat and a re-read all match (E15). A load of the open chat that **fails** (a network error, a non-2xx answer, or a 2xx body that breaks off before its end) sets a page-level mark: "the open chat didn't load". One that **succeeds** (2xx, body read to the end) clears it
+- **Unknown** (a body that isn't a JSON string, e.g. a `Request` object, or no context): fail closed: a failure marks, a success doesn't clear
+- **Not counted:** loads of other chats (ST's `renamePastChats`, Memory Books reading chats), either way; an `AbortError` (ST's own loads pass no signal; an extension's timeout aborts its own read); a failure after `pagehide` (the page is unloading)
+- **Hold:** while the mark is set, every chat save (`CHAT_SAVE_PATHS`) a holder would send is **held** (E6: never sent, never refused), whatever it carries (`integrity` or not). Synchronous XHR saves are held; `sendBeacon` to a chat-save path returns `false`. Page-level is enough: a page has one open chat, and a successful load of it replaces it
+- **Once a save is held, the page stays guarded until a reload:** that save holds the greeting-only chat, so it is never sent, even after a later successful load. Before any reload held chat saves are aborted (E7)
+- **Shown:** when the first save is held, the page reports `leaseState` `state: "parked"`, `reason: "chatNotLoaded"`, `actions: ["refresh", "turnOffProtection"]` (E11), once. Desktop overlay: "This chat didn't load" (E9). No Use here or Take over anyway: the lease itself is fine
+- **The lease file isn't touched:** the page stays holder in it (no release, no epoch bump, `busy` and the release on `pagehide` as usual). Other requests (reads, generation, settings) pass as for any holder, before and after a save was held. A page that parks for a lease reason shows that reason instead (its ways out reload too)
+- **Off mode** (E4): the lease stands down, the guard with it
+- **Never stuck:** Refresh reloads (aborting the held save) and ST loads the chat again; if it keeps failing, Turn off protection, after its warning, is the way past
+- **Logs:** `chat load failed` (path, `network` or `status <code>`, whether it was the open chat) and `chat save held: chat didn't load` (path). Never content
+- **Not guarded** (E13): ST's server answering 200 `{}` when its own read throws; an extension reading the open chat itself

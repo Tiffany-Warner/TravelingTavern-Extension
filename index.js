@@ -4,9 +4,9 @@
 // already runs in this page (the TravelingTavern app injects its own at document start).
 
 /** This extension's release version. Must equal manifest.json's `version` (checked by the tests). */
-const EXTENSION_VERSION = '0.2.1';
+const EXTENSION_VERSION = '0.2.2';
 /** The LEASE_VERSION of this extension's session-lease.js (checked by the tests). */
-const LEASE_VERSION = 2;
+const LEASE_VERSION = 3;
 
 const LEASE_SCRIPT = 'session-lease.js';
 const LEASE_EVENT = 'tt-lease';
@@ -67,6 +67,10 @@ const OVERLAY_TEXTS = Object.freeze({
     error: Object.freeze({ title: 'Something went wrong', line: `TravelingTavern couldn't update its lease file. ${NOTHING_SAVED}` }),
     unknownFormat: Object.freeze({ title: 'Update needed', line: 'Update the TravelingTavern extension to use SillyTavern here.' }),
     reloadPending: Object.freeze({ title: 'Reload needed', line: 'Reload this page to finish taking over.' }),
+    chatNotLoaded: Object.freeze({
+        title: 'This chat didn\'t load',
+        line: 'Saving now could replace the whole chat on your SillyTavern, so nothing was saved. Refresh to load it again.',
+    }),
 });
 
 const BANNER_TEXT = Object.freeze({
