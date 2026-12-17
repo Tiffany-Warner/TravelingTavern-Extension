@@ -2,7 +2,7 @@
 
 ## Chat-load guard `v0.2.2`
 
-**Status:** `v0.2.2-rc.1` tagged on `dev` (merge `6d4cdb6`), app verified on it; next the release PR `dev` → `main`
+**Status:** `v0.2.2` released (squash merge `c2438bf` on `main`, tag `v0.2.2`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.2`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E16; E6, E7, E9, E11, E12, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
 
 **Why:** a failed load of the open chat makes SillyTavern save the greeting over the whole chat file (confirmed 2026-12-13, ST 1.19.1).
@@ -14,7 +14,7 @@
 3. [x] Manual checks on a second instance of the test install (E14 `0.2.2` item)
 4. [x] Commit, merge into `dev`, push, tag **`v0.2.2-rc.1`**
 5. [x] App 1.1.1 re-pins `v0.2.2-rc.1` and verifies it
-6. [ ] Release 0.2.2: PR `dev` → `main`, tag `v0.2.2`, merge `main` back into `dev`
+6. [x] Release 0.2.2: PR `dev` → `main`, tag `v0.2.2`, merge `main` back into `dev`
 
 ---
 
