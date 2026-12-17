@@ -2,7 +2,7 @@
 
 ## Chat-load guard `v0.2.2`
 
-**Status:** built and tested on `fix/chat-load-guard`, not committed; next the owner's OK to commit, merge into `dev` and tag `v0.2.2-rc.1`
+**Status:** `v0.2.2-rc.1` tagged on `dev` (merge `6d4cdb6`), app verified on it; next the release PR `dev` → `main`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E16; E6, E7, E9, E11, E12, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
 
 **Why:** a failed load of the open chat makes SillyTavern save the greeting over the whole chat file (confirmed 2026-12-13, ST 1.19.1).
@@ -12,8 +12,8 @@
 1. [x] Step 1: ST 1.19.1 source checked; group network error and other callers reported; open-chat matching approved
 2. [x] Code, unit tests (`test/chat-load-guard.test.cjs`), spec, source notes, `CLAUDE.md`
 3. [x] Manual checks on a second instance of the test install (E14 `0.2.2` item)
-4. [ ] Commit, merge into `dev`, push, tag **`v0.2.2-rc.1`**
-5. [ ] App 1.1.1 re-pins `v0.2.2-rc.1` (separate session)
+4. [x] Commit, merge into `dev`, push, tag **`v0.2.2-rc.1`**
+5. [x] App 1.1.1 re-pins `v0.2.2-rc.1` and verifies it
 6. [ ] Release 0.2.2: PR `dev` → `main`, tag `v0.2.2`, merge `main` back into `dev`
 
 ---
@@ -68,7 +68,7 @@
 - When SillyTavern's load of the open chat fails (network error, non-2xx, a body that breaks off), it adds the greeting and saves, replacing the whole chat file (with the matching `integrity` after a re-read, so its own check passes). The wrapper now marks the page on such a failure and holds every chat save while marked; the first held save shows `chatNotLoaded` ("This chat didn't load": Refresh, Turn off protection). Once a save is held the page stays guarded until a reload; the lease file isn't touched
 - Owner decisions: page-level mark; loads matched to the open chat by body and ST's context when sent (ST's own `renamePastChats` and Memory Books read other chats); an unreadable body or no context marks but never clears; an abort never marks. Group chats: a network error saves nothing at once, but the next save would; it's held too
 - Not guarded (E13): ST answering 200 `{}` when its own read throws; an extension reading the open chat itself can set or clear the mark; a message typed into the broken page is lost on Refresh
-- Verified in headless Chrome on a second instance of the test install with its own data: a blocked load (open and re-read), offline during the load, a new chat, a reply and its save, a takeover during a reply (waits for the reply and its save: the `trackBody` change), two pages, Turn off protection. 429 / 502 / 500 and a broken-off body unit-tested only. The app: not yet (its 1.1.1 re-pins rc.1)
+- Verified in headless Chrome on a second instance of the test install with its own data: a blocked load (open and re-read), offline during the load, a new chat, a reply and its save, a takeover during a reply (waits for the reply and its save: the `trackBody` change), two pages, Turn off protection. 429 / 502 / 500 and a broken-off body unit-tested only. The app: verified on rc.1 (same code as `v0.2.2`)
 - `manifest.json` and `EXTENSION_VERSION` `0.2.2`, `LEASE_VERSION` 3, `format` 1
 
 ### 2026-12-13 — Lease read retry (for `v0.2.1-rc.1`)
