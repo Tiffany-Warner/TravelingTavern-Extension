@@ -2,11 +2,18 @@
 
 <!-- One entry per completed feature / fix, 3–5 lines max: what changed, cause/key decisions, gotchas, what's unverified, version. No verification logs or test counts. Nothing private. -->
 
+### 2026-12-15 — Chat-load guard (for `v0.2.2-rc.1`)
+- When SillyTavern's load of the open chat fails (network error, non-2xx, a body that breaks off), it adds the greeting and saves, replacing the whole chat file (with the matching `integrity` after a re-read, so its own check passes). The wrapper now marks the page on such a failure and holds every chat save while marked; the first held save shows `chatNotLoaded` ("This chat didn't load": Refresh, Turn off protection). Once a save is held the page stays guarded until a reload; the lease file isn't touched
+- Owner decisions: page-level mark; loads matched to the open chat by body and ST's context when sent (ST's own `renamePastChats` and Memory Books read other chats); an unreadable body or no context marks but never clears; an abort never marks. Group chats: a network error saves nothing at once, but the next save would; it's held too
+- Not guarded (E13): ST answering 200 `{}` when its own read throws; an extension reading the open chat itself can set or clear the mark; a message typed into the broken page is lost on Refresh
+- Verified in headless Chrome on a second instance of the test install with its own data: a blocked load (open and re-read), offline during the load, a new chat, a reply and its save, a takeover during a reply (waits for the reply and its save: the `trackBody` change), two pages, Turn off protection. 429 / 502 / 500 and a broken-off body unit-tested only. The app: verified on rc.1 (same code as `v0.2.2`)
+- `manifest.json` and `EXTENSION_VERSION` `0.2.2`, `LEASE_VERSION` 3, `format` 1
+
 ### 2026-12-13 — Lease read retry (for `v0.2.1-rc.1`)
 - On mobile data one failed lease read parked the holder as `unreadable` although the server was fine. A lease file read that can't reach SillyTavern (network error, timeout) is now tried again every 2 s until 20 s after it started (first attempt bounded at 10 s, each retry at 5 s or the time left), then parks as before. Anything SillyTavern answered still decides at once; requests stay held meanwhile; writes unchanged
 - Owner decision: a time budget, not a count (3 attempts 1 s apart parked after 2 s when reads fail at once). Each attempt uses up at most its own bound, so a page frozen mid-read still retries on waking
 - Gotcha: with the server really down the overlay comes after 20 s, and a lease write or Take over anyway takes longer to give up (E13)
-- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. Unverified: the app on slow mobile data (tests the rc)
+- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. The app: verified on rc.1 (same code as `v0.2.1`): R4, R6, N1 on the emulator
 - `manifest.json` and `EXTENSION_VERSION` `0.2.1`, `LEASE_VERSION` 2, `format` 1
 
 ### 2026-11-28 — README: the Connect press after a takeover

@@ -1,8 +1,26 @@
 # Current Feature
 
+## Chat-load guard `v0.2.2`
+
+**Status:** `v0.2.2-rc.1` tagged on `dev` (merge `6d4cdb6`), app verified on it; next the release PR `dev` → `main`
+**Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E16; E6, E7, E9, E11, E12, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
+
+**Why:** a failed load of the open chat makes SillyTavern save the greeting over the whole chat file (confirmed 2026-12-13, ST 1.19.1).
+
+**Change (owner decisions 2026-12-13 and 2026-12-15):** a failed load of the open chat (matched by body and ST's context when sent) marks the page; while marked every chat save is held; the first held save reports `chatNotLoaded` (Refresh, Turn off protection) and the page stays guarded until a reload. Lease file untouched. `LEASE_VERSION` 3, `format` 1, release `0.2.2`; `CLAUDE.md` Hard Rule extended.
+
+1. [x] Step 1: ST 1.19.1 source checked; group network error and other callers reported; open-chat matching approved
+2. [x] Code, unit tests (`test/chat-load-guard.test.cjs`), spec, source notes, `CLAUDE.md`
+3. [x] Manual checks on a second instance of the test install (E14 `0.2.2` item)
+4. [x] Commit, merge into `dev`, push, tag **`v0.2.2-rc.1`**
+5. [x] App 1.1.1 re-pins `v0.2.2-rc.1` and verifies it
+6. [ ] Release 0.2.2: PR `dev` → `main`, tag `v0.2.2`, merge `main` back into `dev`
+
+---
+
 ## Lease read retry `v0.2.1`
 
-**Status:** in progress on `fix/lease-read-retry`
+**Status:** `v0.2.1` released (squash merge `e98725e` on `main`, tag `v0.2.1`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.1`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E2, E3, E6, E11, E13, E14)
 
 **Why:** on mobile data one failed lease read (a dead connection that hangs to the 10 s bound, or a moment without signal) parked the holder as `unreadable` although the server was fine, and Refresh hit the same problem again.
@@ -12,8 +30,8 @@
 1. [x] Code, unit tests, spec and standards on `fix/lease-read-retry`
 2. [x] Manual checks (E14, the read-retry items), in headless Chrome on a second instance of the test install with empty data: offline for 3 s (also on Slow 3G and on return) and 15 s, a server paused for 12 s → stays holder; offline for 25 s, paused for 30 s → parks at 20 s, Refresh recovers; start, Use here, return, takeover while away, two pages
 3. [x] Merge into `dev`, tag **`v0.2.1-rc.1`**
-4. [ ] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
-5. [ ] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`; the app re-pins to `v0.2.1`
+4. [x] App (its `fix/slow-data-lockout`) re-pins `v0.2.1-rc.1` and re-runs its background and Refresh checks on slow mobile data
+5. [x] Release 0.2.1: PR `dev` → `main`, tag `v0.2.1`, merge `main` back into `dev`
 
 ---
 
@@ -46,21 +64,22 @@
 
 ## History
 
+### 2026-12-15 — Chat-load guard (for `v0.2.2-rc.1`)
+- When SillyTavern's load of the open chat fails (network error, non-2xx, a body that breaks off), it adds the greeting and saves, replacing the whole chat file (with the matching `integrity` after a re-read, so its own check passes). The wrapper now marks the page on such a failure and holds every chat save while marked; the first held save shows `chatNotLoaded` ("This chat didn't load": Refresh, Turn off protection). Once a save is held the page stays guarded until a reload; the lease file isn't touched
+- Owner decisions: page-level mark; loads matched to the open chat by body and ST's context when sent (ST's own `renamePastChats` and Memory Books read other chats); an unreadable body or no context marks but never clears; an abort never marks. Group chats: a network error saves nothing at once, but the next save would; it's held too
+- Not guarded (E13): ST answering 200 `{}` when its own read throws; an extension reading the open chat itself can set or clear the mark; a message typed into the broken page is lost on Refresh
+- Verified in headless Chrome on a second instance of the test install with its own data: a blocked load (open and re-read), offline during the load, a new chat, a reply and its save, a takeover during a reply (waits for the reply and its save: the `trackBody` change), two pages, Turn off protection. 429 / 502 / 500 and a broken-off body unit-tested only. The app: verified on rc.1 (same code as `v0.2.2`)
+- `manifest.json` and `EXTENSION_VERSION` `0.2.2`, `LEASE_VERSION` 3, `format` 1
+
 ### 2026-12-13 — Lease read retry (for `v0.2.1-rc.1`)
 - On mobile data one failed lease read parked the holder as `unreadable` although the server was fine. A lease file read that can't reach SillyTavern (network error, timeout) is now tried again every 2 s until 20 s after it started (first attempt bounded at 10 s, each retry at 5 s or the time left), then parks as before. Anything SillyTavern answered still decides at once; requests stay held meanwhile; writes unchanged
 - Owner decision: a time budget, not a count (3 attempts 1 s apart parked after 2 s when reads fail at once). Each attempt uses up at most its own bound, so a page frozen mid-read still retries on waking
 - Gotcha: with the server really down the overlay comes after 20 s, and a lease write or Take over anyway takes longer to give up (E13)
-- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. Unverified: the app on slow mobile data (tests the rc)
+- Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. The app: verified on rc.1 (same code as `v0.2.1`): R4, R6, N1 on the emulator
 - `manifest.json` and `EXTENSION_VERSION` `0.2.1`, `LEASE_VERSION` 2, `format` 1
 
 ### 2026-11-28 — README: the Connect press after a takeover
 - README's "What you'll see" now says that after a takeover the page presses SillyTavern's Connect button once if no model is connected, without changing Auto-connect (spec E10: after Use here, Take over anyway or the app's takeover, not on a normal load or an automatic claim)
 - Docs only: no code change, no version bump, `LEASE_VERSION` 1
-
-### 2026-11-23 — Release 0.2.0: E14 complete, README, version
-- E14 run on `v0.2.0-rc.4`; the items rc.5 touched (2, 3, 4 incl. a background holder, 6, 7, 8, 13–18) and its new checks (damaged, unknown format, failing writes, Take over anyway during a reply, Turn off protection, unreachable and hung server) re-run on `v0.2.0-rc.5`; the rest carried over (wrapper and file handling unchanged). Results outside the repo. The app: A10 against rc.4, its scrim actions against rc.5
-- README rewritten: what it does and why, install (per ST user on the server), the overlay and the ways out with three screenshots from the test install, toasts, the app, limits in plain words, bug reports, technical details. E13 gained two rows found in the run (a tab closed mid-claim leaves no marker; closing a parked tab with a held chat save shows ST's "Leave site?")
-- `manifest.json` and `EXTENSION_VERSION` `0.2.0`; `LEASE_VERSION` 1, `format` 1 (owner: first release). No code change
-- Unverified: a real Chrome prerender (never reproduced; unit-tested); Chrome's proactive discards (E13)
 
 Older entries: `context/history.md`
