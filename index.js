@@ -4,9 +4,9 @@
 // already runs in this page (the TravelingTavern app injects its own at document start).
 
 /** This extension's release version. Must equal manifest.json's `version` (checked by the tests). */
-const EXTENSION_VERSION = '0.2.2';
+const EXTENSION_VERSION = '0.2.3';
 /** The LEASE_VERSION of this extension's session-lease.js (checked by the tests). */
-const LEASE_VERSION = 3;
+const LEASE_VERSION = 4;
 
 const LEASE_SCRIPT = 'session-lease.js';
 const LEASE_EVENT = 'tt-lease';
@@ -42,6 +42,13 @@ const CONFIRM_TEXTS = Object.freeze({
     }),
 });
 
+/** A warning line in place of CONFIRM_TEXTS' own, by `leaseState.reason` and action (spec E9). */
+const CONFIRM_LINES_BY_REASON = Object.freeze({
+    fileNotLoaded: Object.freeze({
+        turnOffProtection: 'A file didn\'t load. With protection off, an extension can save its default settings over it.',
+    }),
+});
+
 const IN_USE = Object.freeze({ title: 'In use on another device', line: 'Use SillyTavern here instead?' });
 const NOTHING_SAVED = 'Nothing is saved from this page.';
 
@@ -70,6 +77,10 @@ const OVERLAY_TEXTS = Object.freeze({
     chatNotLoaded: Object.freeze({
         title: 'This chat didn\'t load',
         line: 'Saving now could replace the whole chat on your SillyTavern, so nothing was saved. Refresh to load it again.',
+    }),
+    fileNotLoaded: Object.freeze({
+        title: 'A file didn\'t load',
+        line: 'Saving now could replace it on your SillyTavern with default settings, so nothing was saved. Refresh to load it again.',
     }),
 });
 
@@ -210,10 +221,11 @@ body.reduced-motion .${CSS_PREFIX}-overlay, body.reduced-motion .${CSS_PREFIX}-o
 /**
  * What the overlay shows for a `leaseState` (spec E9).
  * @param {unknown} detail The `tt-lease` event's detail.
- * @returns {{ title: string, line: string, spinner: boolean, actions: string[] } | null} The texts, the
- *     spinner and the buttons (from `actions`, known ones only, in order; the first is primary unless a
- *     spinner shows) while parked; null otherwise (holder, off). An unknown parked reason shows the
- *     "in use" texts, and a parked card without any action still gets Refresh: never stuck.
+ * @returns {{ title: string, line: string, spinner: boolean, actions: string[], reason: string|null } | null}
+ *     The texts, the spinner and the buttons (from `actions`, known ones only, in order; the first is
+ *     primary unless a spinner shows) while parked, with the reason if known (for the warning step);
+ *     null otherwise (holder, off). An unknown parked reason shows the "in use" texts, and a parked
+ *     card without any action still gets Refresh: never stuck.
  */
 export function overlayContent(detail) {
     if (!detail || detail.state !== 'parked') return null;
@@ -224,17 +236,21 @@ export function overlayContent(detail) {
     const spinner = texts.spinner === true;
     if (!spinner && actions.length === 0) actions = ['refresh'];
     const line = texts.lineWithForce && actions.includes('takeOverAnyway') ? texts.lineWithForce : texts.line;
-    return { title: texts.title, line, spinner, actions };
+    return { title: texts.title, line, spinner, actions, reason: known ? detail.reason : null };
 }
 
 /**
  * The warning step for an action that goes ahead at the user's own risk (spec E9).
  * @param {string} action A `leaseState.actions` value.
+ * @param {string|null} [reason] The card's `leaseState.reason`; some reasons have their own line.
  * @returns {{ title: string, line: string, confirm: string } | null} The warning, or null when the
  *     action needs none.
  */
-export function confirmContent(action) {
-    return Object.prototype.hasOwnProperty.call(CONFIRM_TEXTS, action) ? CONFIRM_TEXTS[action] : null;
+export function confirmContent(action, reason = null) {
+    if (!Object.prototype.hasOwnProperty.call(CONFIRM_TEXTS, action)) return null;
+    const lines = Object.prototype.hasOwnProperty.call(CONFIRM_LINES_BY_REASON, reason) ? CONFIRM_LINES_BY_REASON[reason] : {};
+    const line = Object.prototype.hasOwnProperty.call(lines, action) ? lines[action] : CONFIRM_TEXTS[action].line;
+    return Object.assign({}, CONFIRM_TEXTS[action], { line });
 }
 
 /**
@@ -391,7 +407,7 @@ function createOverlay() {
 
     /** An action tap: the warning step first for the risky ones (spec E9), else run it. */
     function onAction(content, action) {
-        const warning = confirmContent(action);
+        const warning = confirmContent(action, content.reason);
         if (!warning) {
             runAction(action);
             return;
