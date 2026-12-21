@@ -2,7 +2,7 @@
 
 ## User-file guard `v0.2.3`
 
-**Status:** committed on `fix/user-file-guard` and pushed for the owner's review; merge into `dev` after it. No rc tag until steps 4 and 5
+**Status:** merged into `dev` (`3ace2d8`); the app's slice 4 code and the Leave-site check done; tag `v0.2.3-rc.1` next, then the app re-pins it
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E17; E6, E7, E9, E11, E12, E13, E14), ST and Memory Books findings in `ext-0.2-st-source-notes.md`
 
 **Why:** one failed read of `stmb-summary-prompts.json` made Memory Books 9.6.1 rewrite it with only its built-ins (reproduced 2026-12-20); the same pattern is in four of its files (Known Limit R32).
@@ -12,8 +12,8 @@
 1. [x] Step 0: ST 1.19.1 routes and Memory Books 9.6.1 loaders checked (source and the loaded bundle)
 2. [x] Code, unit tests (`test/user-file-guard.test.cjs`), spec (§17), source notes, `CLAUDE.md`, README
 3. [x] Manual checks on a second instance of the test install (E14 `0.2.3` item)
-4. [ ] Check the app's slice 4 code (`memory-books.js`, `st-selectors.js` `promptsFile`) once slice 4 is merged: its reads clear or set a mark as expected, a Restore after a failed read is held until Refresh
-5. [ ] In a visible Chrome: Refresh from the `fileNotLoaded` overlay brings no "Leave site?" prompt (headless Chrome showed none)
+4. [x] Check the app's slice 4 code (`memory-books.js`, `st-selectors.js` `promptsFile`, app `dev` `2e25d41`): its reads set and clear marks through the wrapped `fetch`, it writes nothing after its own failed read, a Restore after a held upload is held until Refresh
+5. [x] In a visible Chrome: Refresh from the `fileNotLoaded` overlay brings no "Leave site?" prompt, with and without a half-typed message (page reloads as holder, file unchanged)
 6. [ ] Commit and push the branch (review), merge into `dev`, push, tag **`v0.2.3-rc.1`**
 7. [ ] App re-pins `v0.2.3-rc.1`: `fileNotLoaded` → a new `ParkReason`, scrim strings, Compose test, phone check
 8. [ ] Release 0.2.3: PR `dev` → `main`, tag `v0.2.3`, merge `main` back into `dev`
@@ -88,7 +88,7 @@
 - When one read of a Memory Books file fails (a network error, a non-OK answer, a body that breaks off), Memory Books uploads its defaults over the file (custom prompts gone, upload answered 200, nothing shown). The wrapper now marks a file whose `GET /user/files/<name>` failed and holds every `/api/files/upload` of that name; the first held upload shows `fileNotLoaded` ("A file didn't load": Refresh, Turn off protection with its own warning line). Once held, the page stays guarded until a reload; the lease file isn't touched
 - Owner decisions: a generic rule for every user file (no extension names); a parked overlay like `chatNotLoaded`, which wins when both apply; a 404 is "missing" (ST's only meaning for it) and isn't held, so first-run creation works. Fail closed: an upload body without a readable name is held while any file is marked; an undecodable read path marks every file. Held uploads aren't aborted before a reload. XHR reads and uploads are watched too
 - Not guarded (E13): a file that answers 2xx but Memory Books judges invalid; a proxy answering 404 for a file that exists; another extension that reads, fails, then uploads the same name on purpose (held until Refresh). A Memory Books job waiting behind a held upload is dropped on Refresh without notice (its queue is in memory); a failing side-prompts read shows the overlay at page load (Memory Books reads that file at startup)
-- Verified in headless Chrome on a second instance of the test install with its own data, Memory Books 9.6.1: summary prompts blocked and 503, side prompts blocked at load, first run and a deleted file (404), a memory while the read fails (no model call), a reply and its save, two pages, Turn off protection. 502 / 500 / 429 / 401 and a broken-off body unit-tested only. Not yet checked: the app's slice 4 prompt reads and writes through the page; the app's scrim
+- Verified in headless Chrome on a second instance of the test install with its own data, Memory Books 9.6.1: summary prompts blocked and 503, side prompts blocked at load, first run and a deleted file (404), a memory while the read fails (no model call), a reply and its save, two pages, Turn off protection. 502 / 500 / 429 / 401 and a broken-off body unit-tested only. Also checked: the app's slice 4 prompt reads and writes (its own code, run in a desktop page: a failed read writes nothing, a Restore behind a held upload is held until Refresh); Refresh from the overlay in a visible Chrome, also with a half-typed message, brings no "Leave site?". Not yet checked: the app's scrim
 - `manifest.json` and `EXTENSION_VERSION` `0.2.3`, `LEASE_VERSION` 4, `format` 1
 
 ### 2026-12-15 — Chat-load guard (for `v0.2.2-rc.1`)
