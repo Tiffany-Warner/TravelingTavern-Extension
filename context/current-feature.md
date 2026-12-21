@@ -2,7 +2,7 @@
 
 ## User-file guard `v0.2.3`
 
-**Status:** merged into `dev` (`3ace2d8`), tagged `v0.2.3-rc.1` (`a4dda2e`); the app re-pinned and verified it (app `dev` `7a1654a`, CI green); release PR next
+**Status:** `v0.2.3` released (squash merge `cc236f8` on `main`, tag `v0.2.3`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.3`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E17; E6, E7, E9, E11, E12, E13, E14), ST and Memory Books findings in `ext-0.2-st-source-notes.md`
 
 **Why:** one failed read of `stmb-summary-prompts.json` made Memory Books 9.6.1 rewrite it with only its built-ins (reproduced 2026-12-20); the same pattern is in four of its files (Known Limit R32).
@@ -16,7 +16,7 @@
 5. [x] In a visible Chrome: Refresh from the `fileNotLoaded` overlay brings no "Leave site?" prompt, with and without a half-typed message (page reloads as holder, file unchanged)
 6. [x] Commit and push the branch (review), merge into `dev`, push, tag **`v0.2.3-rc.1`** (`a4dda2e`)
 7. [x] App re-pins `v0.2.3-rc.1` (app `dev` `7a1654a`, CI green): `fileNotLoaded` → `ParkReason.FileNotLoaded` and its scrim, own Turn off warning line, Compose tests. On the emulator against the test install: Memory Books' own failed load holds its default upload and shows the scrim, `stmb-*` files unchanged, Refresh recovers; the app's own failed read uploads nothing; a normal reply passes. A reply's chat save passes while `fileNotLoaded` shows, so the app follows `busy` on a parked page (app D60)
-8. [ ] Release 0.2.3: PR `dev` → `main`, tag `v0.2.3`, merge `main` back into `dev`
+8. [x] Release 0.2.3: PR `dev` → `main` (#5, squash merge `cc236f8`), tag `v0.2.3`, merge `main` back into `dev`
 
 ---
 
