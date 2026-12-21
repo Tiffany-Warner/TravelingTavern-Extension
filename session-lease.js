@@ -5,7 +5,7 @@
     'use strict';
 
     /** Bump on every change to lease behavior or the app contract (spec E11). The app compares it. */
-    const LEASE_VERSION = 3;
+    const LEASE_VERSION = 4;
 
     /** File format this copy writes (spec E2). */
     const LEASE_FORMAT = 1;
@@ -54,6 +54,11 @@
          * parked while the page stays holder in the lease file.
          */
         chatNotLoaded: 'chatNotLoaded',
+        /**
+         * Not a lease state: this page's read of a user file failed and an upload of that file was held
+         * (spec E17). Reported as parked while the page stays holder in the lease file.
+         */
+        fileNotLoaded: 'fileNotLoaded',
     });
 
     /** The ways out a parked page offers (spec E9, E11 `leaseState.actions`). */
@@ -79,6 +84,7 @@
         unknownFormat: Object.freeze([ACTION.refresh, ACTION.takeOverAnyway, ACTION.turnOffProtection]),
         reloadPending: Object.freeze([ACTION.refresh]),
         chatNotLoaded: Object.freeze([ACTION.refresh, ACTION.turnOffProtection]),
+        fileNotLoaded: Object.freeze([ACTION.refresh, ACTION.turnOffProtection]),
     });
 
     /** Page phases. A page leaves `deciding` once; it becomes holder only through the start decision. */
@@ -158,6 +164,15 @@
      */
     const CHAT_LOAD_PATH = '/api/chats/get';
     const GROUP_CHAT_LOAD_PATH = '/api/chats/group/get';
+
+    /**
+     * The user-file guard (spec E17, E15): a failed `GET` of `USER_FILES_PATH` + name holds every
+     * `UPLOAD_PATH` upload of that name until a reload. Confirmed in ST 1.19.1 (`createRouteHandler` in
+     * `src/users.js`: 404 only for a missing file; `src/endpoints/files.js` `/upload`). `UNKNOWN_FILE`
+     * stands for a name that can't be read (an undecodable path, an upload body that isn't JSON); ST
+     * never accepts `*` in an upload name.
+     */
+    const UNKNOWN_FILE = '*';
 
     /**
      * Generation endpoints (spec E8, E15): sent only after `busy: true` is confirmed. Confirmed in ST
@@ -688,6 +703,44 @@
         const character = context.characters[context.characterId];
         if (groupOpen || !isObject(character)) return false;
         return fields.file_name === chatId && fields.avatar_url === character.avatar;
+    }
+
+    /**
+     * The file a user-file read names (spec E17): the rest of the path after `/user/files/` (a prefix
+     * before it is allowed: ST behind a reverse-proxy subpath), URL-decoded as ST decodes it, compared
+     * lower-case like every path here.
+     * @param {string} path Normalized pathname.
+     * @returns {string|null} The name; `UNKNOWN_FILE` when it can't be decoded; null for any other path.
+     */
+    function userFileName(path) {
+        const at = path.indexOf(USER_FILES_PATH);
+        if (at < 0 || at + USER_FILES_PATH.length >= path.length) return null;
+        try {
+            return decodeURIComponent(path.slice(at + USER_FILES_PATH.length)).toLowerCase();
+        } catch (error) {
+            return UNKNOWN_FILE;
+        }
+    }
+
+    /**
+     * The file an upload writes (spec E17): the `name` of its JSON body (ST's `/api/files/upload`).
+     * @param {unknown} body The request body.
+     * @returns {string|null} The name, lower-case; null when the body isn't a JSON string with a string
+     *     `name` (fail closed: such an upload is held while any file is marked).
+     */
+    function uploadName(body) {
+        if (typeof body !== 'string') return null;
+        try {
+            const fields = JSON.parse(body);
+            return isObject(fields) && typeof fields.name === 'string' ? fields.name.toLowerCase() : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    /** Whether a path is ST's user-file upload (spec E17). */
+    function isUpload(path) {
+        return matchesEndpoint(path, UPLOAD_PATH);
     }
 
     /** Whether a request is a generation (spec E8): a POST to a generation endpoint. */
@@ -1301,6 +1354,11 @@
              * once a chat save was held for it, from then on until a reload.
              */
             chatGuard: { marked: false, holding: false },
+            /**
+             * The user-file guard (spec E17): `marked`, the names whose last read by this page failed;
+             * `holding`, the names an upload was held for, from then on until a reload.
+             */
+            fileGuard: { marked: new Set(), holding: new Set() },
         };
         page.reopen.kind = takeReopenFlag();
         page.reopen.pending = page.reopen.kind !== null;
@@ -1317,7 +1375,7 @@
          */
         function report() {
             if (page.phase === PHASE.deciding) return;
-            const holder = page.phase === PHASE.holder && !chatNotLoaded();
+            const holder = page.phase === PHASE.holder && !chatNotLoaded() && !fileNotLoaded();
             const payload = {
                 state: holder ? 'holder' : 'parked',
                 reason: holder ? null : currentReason(),
@@ -1341,6 +1399,7 @@
         function currentActions() {
             if (page.released) return [];
             if (chatNotLoaded()) return actionsFor(PARK_REASON.chatNotLoaded, 0);
+            if (fileNotLoaded()) return actionsFor(PARK_REASON.fileNotLoaded, 0);
             if (page.phase !== PHASE.parked) return [];
             const waited = page.waitStartedAt === null ? 0 : now() - page.waitStartedAt;
             return actionsFor(page.reason, waited);
@@ -1356,9 +1415,20 @@
             return page.phase === PHASE.holder && page.chatGuard.holding;
         }
 
+        /**
+         * Whether the page shows `fileNotLoaded` (spec E17): holder in the lease, an upload held because
+         * this page's read of that file failed. `chatNotLoaded` wins when both apply (the bigger loss;
+         * both reload the same way).
+         * @returns {boolean} True while shown.
+         */
+        function fileNotLoaded() {
+            return page.phase === PHASE.holder && page.fileGuard.holding.size > 0;
+        }
+
         /** The `leaseState.reason` of a page that isn't shown as holder. */
         function currentReason() {
-            return chatNotLoaded() ? PARK_REASON.chatNotLoaded : page.reason;
+            if (chatNotLoaded()) return PARK_REASON.chatNotLoaded;
+            return fileNotLoaded() ? PARK_REASON.fileNotLoaded : page.reason;
         }
 
         /**
@@ -1973,18 +2043,20 @@
 
         /**
          * Decides a server-data request (spec E6): waits for the start decision, then sends, holds, or
-         * re-reads the lease first. A lease bug holds, never sends.
+         * re-reads the lease first. A lease bug holds, never sends. Then the guards (spec E16, E17).
          * @param {string} path Normalized pathname.
          * @param {string} method Upper-case method.
+         * @param {unknown} [body] The request body (an upload's names its file, spec E17).
          * @returns {Promise<'send'|'hold'>} The verdict.
          */
-        async function gate(path, method) {
+        async function gate(path, method, body) {
             try {
                 await start();
                 if (page.resumePromise) await page.resumePromise;
                 let verdict = decideNow(path, method);
                 if (verdict !== 'send' && verdict !== 'hold') verdict = (await checkHolder()) ? 'send' : 'hold';
-                return verdict === 'send' && guardsChatSave(path) ? 'hold' : verdict;
+                if (verdict !== 'send') return verdict;
+                return guardsChatSave(path) || guardsUpload(path, body) ? 'hold' : 'send';
             } catch (error) {
                 failed('request gate', error);
                 return 'hold';
@@ -2078,6 +2150,57 @@
                 page.chatGuard.holding = true;
                 report();
             }
+            return true;
+        }
+
+        // ---- User-file guard (spec E17) ----------------------------------------------------------
+
+        /**
+         * This page's read of a user file failed (spec E17): a network error (never an abort or a failure
+         * while unloading), a non-2xx answer other than 404 (ST's "missing"), or a body that broke off.
+         * Marks the file.
+         * @param {object} read
+         * @param {string} read.path Normalized pathname.
+         * @param {string} read.name From userFileName.
+         * @param {string} read.why `network` or `status <code>`.
+         * @returns {void}
+         */
+        function userFileReadFailed({ path, name, why }) {
+            log('warn', 'user file read failed', { path, why });
+            page.fileGuard.marked.add(name);
+        }
+
+        /**
+         * This page's read of a user file succeeded, body read to the end (spec E17). Clears the file's
+         * mark, unless an upload of it is already held: that upload holds the defaults. A name that can't
+         * be read clears nothing, and nothing is cleared once an upload with an unreadable name was held.
+         * @param {{ name: string }} read From userFileName.
+         * @returns {void}
+         */
+        function userFileReadSucceeded({ name }) {
+            const guard = page.fileGuard;
+            if (name === UNKNOWN_FILE || guard.holding.has(name) || guard.holding.has(UNKNOWN_FILE)) return;
+            guard.marked.delete(name);
+        }
+
+        /**
+         * Whether the guard holds a request that would be sent now (spec E17): an upload of a file whose
+         * last read by this page failed, or, while any file is marked, an upload whose name can't be read.
+         * The first one held shows `fileNotLoaded`; the page stays guarded until a reload. The lease file
+         * isn't touched.
+         * @param {string} path Normalized pathname.
+         * @param {unknown} body The request body.
+         * @returns {boolean} True to hold it.
+         */
+        function guardsUpload(path, body) {
+            const guard = page.fileGuard;
+            if (guard.marked.size === 0 || !isUpload(path)) return false;
+            const name = uploadName(body);
+            if (name !== null && !guard.marked.has(name) && !guard.marked.has(UNKNOWN_FILE)) return false;
+            log('warn', 'upload held: file didn\'t load', { path });
+            const first = guard.holding.size === 0;
+            guard.holding.add(name === null ? UNKNOWN_FILE : name);
+            if (first) report();
             return true;
         }
 
@@ -2179,6 +2302,9 @@
             chatLoadFailed,
             chatLoadSucceeded,
             guardsChatSave,
+            userFileReadFailed,
+            userFileReadSucceeded,
+            guardsUpload,
             recordChat,
             takeReopen,
             finishReopen,
@@ -2213,6 +2339,8 @@
                 reopenPending: page.reopen.pending,
                 chatLoadFailed: page.chatGuard.marked,
                 chatSaveHeld: page.chatGuard.holding,
+                fileReadFailed: Array.from(page.fileGuard.marked),
+                uploadHeld: page.fileGuard.holding.size > 0,
             }),
         };
     }
@@ -2257,6 +2385,9 @@
         isChatSave,
         isChatLoad,
         isOpenChatLoad,
+        userFileName,
+        uploadName,
+        isUpload,
         isGeneration,
         isCsrfTokenRequest,
         isLoginPage,
@@ -2272,6 +2403,7 @@
         CHAT_SAVE_PATHS,
         CHAT_LOAD_PATH,
         GROUP_CHAT_LOAD_PATH,
+        UNKNOWN_FILE,
         GENERATION_PATHS,
         CONNECT_BUTTONS,
         CONNECT_WAIT_MS,
@@ -2409,13 +2541,17 @@
             const saveMark = isChatSave(path) ? ctx.lease.chatSaveMark() : null;
             // A chat load is matched to the open chat now, when ST sends it (spec E16).
             const load = isChatLoad(path) ? { path, openChat: openChatLoad(win, path, init) } : null;
+            const fileName = method === 'GET' ? userFileName(path) : null;
             const send = () => {
                 if (isGeneration(path, method)) return sendGeneration(win, ctx, path, () => ctx.originalFetch(input, init), hold);
                 if (saveMark !== null) return sendChatSave(ctx, saveMark, () => ctx.originalFetch(input, init));
                 if (load) return sendChatLoad(win, ctx, load, () => ctx.originalFetch(input, init));
+                if (fileName !== null) return sendUserFileRead(win, ctx, { path, name: fileName }, () => ctx.originalFetch(input, init));
                 return ctx.originalFetch(input, init);
             };
-            return ctx.lease.gate(path, method).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
+            // An upload is matched by its body's file name (spec E17); a Request's body can't be read here.
+            const body = init ? init.body : undefined;
+            return ctx.lease.gate(path, method, body).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
         };
     }
 
@@ -2458,17 +2594,41 @@
      * (ST's loads pass no signal) or a failure while the page unloads tells nothing.
      */
     function sendChatLoad(win, ctx, load, request) {
-        const failed = (why) => { ctx.lease.chatLoadFailed(Object.assign({ why }, load)); };
+        return sendWatchedRead(win, ctx, request, {
+            failed: (why) => { ctx.lease.chatLoadFailed(Object.assign({ why }, load)); },
+            succeeded: () => { ctx.lease.chatLoadSucceeded(load); },
+            counts: () => true,
+        });
+    }
+
+    /**
+     * Sends this page's read of a user file and tells the lease how it ended (spec E17): as a chat load
+     * (E16), except that a 404 (ST's answer for a missing file only, E15) tells nothing.
+     */
+    function sendUserFileRead(win, ctx, read, request) {
+        return sendWatchedRead(win, ctx, request, {
+            failed: (why) => { ctx.lease.userFileReadFailed(Object.assign({ why }, read)); },
+            succeeded: () => { ctx.lease.userFileReadSucceeded(read); },
+            counts: (status) => status !== 404,
+        });
+    }
+
+    /**
+     * Sends a read the guards watch (spec E16, E17): `on.failed(why)` on a network error, on a non-2xx
+     * answer whose status `on.counts`, or when a 2xx body breaks off; `on.succeeded()` once a 2xx body
+     * is read to the end. An abort or a failure while the page unloads tells nothing.
+     */
+    function sendWatchedRead(win, ctx, request, on) {
         const failedUnlessAborted = (error) => {
-            if (!(error && error.name === 'AbortError') && !ctx.unloading) failed('network');
+            if (!(error && error.name === 'AbortError') && !ctx.unloading) on.failed('network');
         };
         return request().then((response) => {
             if (!response.ok) {
-                failed('status ' + response.status);
+                if (on.counts(response.status)) on.failed('status ' + response.status);
                 return response;
             }
             return trackBody(win, response, {
-                end: () => { ctx.lease.chatLoadSucceeded(load); },
+                end: on.succeeded,
                 error: failedUnlessAborted,
                 cancel: () => {},
                 untracked: () => {},
@@ -2582,11 +2742,14 @@
             const xhr = this;
             const hold = () => { ctx.held.add(target.path, () => xhr.abort()); };
             const generation = isGeneration(target.path, target.method);
+            const fileName = target.method === 'GET' ? userFileName(target.path) : null;
+            if (fileName !== null) watchXhrFileRead(ctx, xhr, { path: target.path, name: fileName });
             if (!target.async) {
                 // A synchronous XHR can't wait: sent only if no lease read is needed, else held. A
                 // generation always waits for `busy: true`, so a synchronous one is held.
                 if (!generation && ctx.lease.decideNow(target.path, target.method) === 'send'
-                    && !ctx.lease.guardsChatSave(target.path)) return send.apply(this, args);
+                    && !ctx.lease.guardsChatSave(target.path)
+                    && !ctx.lease.guardsUpload(target.path, args[0])) return send.apply(this, args);
                 return hold();
             }
             const sendNow = () => {
@@ -2598,13 +2761,30 @@
                     return false;
                 }
             };
-            ctx.lease.gate(target.path, target.method).then((verdict) => {
+            ctx.lease.gate(target.path, target.method, args[0]).then((verdict) => {
                 if (verdict !== 'send') return hold();
                 if (!generation) return sendNow();
                 return sendXhrGeneration(ctx, target.path, xhr, sendNow, hold);
             }, hold);
             return undefined;
         };
+    }
+
+    /**
+     * An XHR read of a user file (spec E17), told to the lease as sendUserFileRead does: `load` with its
+     * status, `error` / `timeout` as a network error (not while unloading); `abort` tells nothing. A
+     * held XHR never fires any of them.
+     */
+    function watchXhrFileRead(ctx, xhr, read) {
+        xhr.addEventListener('load', () => {
+            if (xhr.status >= 200 && xhr.status < 300) ctx.lease.userFileReadSucceeded(read);
+            else if (xhr.status !== 404) ctx.lease.userFileReadFailed(Object.assign({ why: 'status ' + xhr.status }, read));
+        });
+        const network = () => {
+            if (!ctx.unloading) ctx.lease.userFileReadFailed(Object.assign({ why: 'network' }, read));
+        };
+        xhr.addEventListener('error', network);
+        xhr.addEventListener('timeout', network);
     }
 
     /**
@@ -2623,15 +2803,18 @@
     }
 
     /**
-     * sendBeacon can't wait for a lease check: refused (false) unless holder (spec E6), and for a chat
-     * save the chat-load guard holds (spec E16).
+     * sendBeacon can't wait for a lease check: refused (false) unless holder (spec E6), for a chat
+     * save the chat-load guard holds (spec E16), and for an upload while any user file is marked (its
+     * body isn't read: spec E17).
      */
     function wrapBeacon(win, ctx) {
         const nav = win.navigator;
         if (!nav || typeof nav.sendBeacon !== 'function') return;
         const beacon = nav.sendBeacon;
         nav.sendBeacon = function sendBeacon(url, data) {
-            if (ctx.lease.status().phase !== PHASE.holder || ctx.lease.guardsChatSave(requestPath(url))) return false;
+            const path = requestPath(url);
+            if (ctx.lease.status().phase !== PHASE.holder || ctx.lease.guardsChatSave(path)
+                || ctx.lease.guardsUpload(path, undefined)) return false;
             return beacon.call(nav, url, data);
         };
     }
@@ -3012,7 +3195,7 @@
         const { lease, csrf, post } = createPageLease(win, originalFetch, log, whenActive);
         const makeAbortError = () => new win.DOMException('TravelingTavern: request held while parked', 'AbortError');
         const held = createHeldRegistry(makeAbortError);
-        // `unloading`: a chat load failing while the page leaves doesn't mark it (spec E16).
+        // `unloading`: a chat load or user-file read failing while the page leaves doesn't mark (spec E16, E17).
         const ctx = { lease, held, csrf, originalFetch, makeAbortError, log, unloading: false };
         win.addEventListener('pagehide', () => { ctx.unloading = true; });
         win.addEventListener('pageshow', () => { ctx.unloading = false; });

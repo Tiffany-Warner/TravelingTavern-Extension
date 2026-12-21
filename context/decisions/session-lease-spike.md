@@ -58,7 +58,7 @@ The lease protects every data type tested, between desktop tabs and the app, inc
 29. **The native parked screen shows when it is waiting for a reply on the other device** (the page reports the claim's `busy` wait), not just "Taking over…"
 30. **An automatic claim (after a release) reopens the chat** from the lease's `active`, as Use here does
 31. **WebSockets: to check** whether ST or an extension sends server data over a WebSocket, which the wrapper doesn't see (from 12)
-32. **Memory Books writes default files in the holder** when a read fails (transient error): outside the lease's control; a known limit (from 12)
+32. **Memory Books writes default files in the holder** when a read fails (transient error): outside the lease's control; a known limit (from 12). Since `0.2.3` the user-file guard (spec E17) holds that write when the page's own read of the file failed; a file read fine but judged invalid stays a known limit
 33. **Whether the app holds first requests at document start:** not built in the spike; everything sent before the extension decided was a read (from 12)
 34. **`coding-standards.md`:** allow one-off bounded delays (lease-write retry, grace wait); keep the ban on polling and repeating timers (from 13)
 35. **The wait for `busy` re-reads the lease every second (polling):** replace it, or name it as a bounded exception (from 13)
@@ -109,7 +109,7 @@ Which spec section owns each requirement. **E** = `context/specs/ext-0.2-session
 | 29 | A3 |
 | 30 | E4 |
 | 31 | E6 |
-| 32 | E13 |
+| 32 | E13, E17 |
 | 33 | A2 |
 | 34 | Docs: `coding-standards.md` |
 | 35 | E4 |

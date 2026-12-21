@@ -88,6 +88,6 @@ The spec's Known Limits (E13), with what would close each.
 | `context/current-feature.md` | Active feature, release order, latest history |
 | `context/history.md` | All history entries, newest first |
 | `context/project-schema.md` | This file: phases and roadmap |
-| `context/specs/ext-0.2-session-lease-spec.md` | The session lease (E1–E15) |
+| `context/specs/ext-0.2-session-lease-spec.md` | The session lease (E1–E17) |
 | `context/specs/ext-0.2-st-source-notes.md` | SillyTavern source findings per version (spec E15) |
 | `context/decisions/session-lease-spike.md` | The decision, the spike's verdict, requirements R1–R44 and their map |

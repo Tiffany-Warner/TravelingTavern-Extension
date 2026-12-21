@@ -22,6 +22,7 @@ const ACTIONS = {
     unknownFormat: ['refresh', 'takeOverAnyway', 'turnOffProtection'],
     reloadPending: ['refresh'],
     chatNotLoaded: ['refresh', 'turnOffProtection'],
+    fileNotLoaded: ['refresh', 'turnOffProtection'],
 };
 
 test('overlay: nothing for the holder or when off; the spec’s texts, spinner and buttons for every parked reason', async () => {
@@ -40,6 +41,7 @@ test('overlay: nothing for the holder or when off; the spec’s texts, spinner a
         unknownFormat: ['Update needed', false],
         reloadPending: ['Reload needed', false],
         chatNotLoaded: ["This chat didn't load", false],
+        fileNotLoaded: ["A file didn't load", false],
     };
     for (const [reason, [title, spinner]] of Object.entries(expected)) {
         const content = overlayContent({ type: 'leaseState', state: 'parked', reason, actions: ACTIONS[reason] });
@@ -79,6 +81,22 @@ test('overlay: the warning step before Take over anyway and Turn off protection 
     assert.match(confirmContent('takeOverAnyway').line, /Anything unsaved on your other device may be lost/);
     assert.match(confirmContent('turnOffProtection').line, /can save over newer changes from your other devices/);
     for (const action of ['useHere', 'refresh', 'turnProtectionOn', 'toString']) assert.strictEqual(confirmContent(action), null, action);
+});
+
+test('overlay: fileNotLoaded has its own line and Turn off protection warning (spec E9, E17)', async () => {
+    const { overlayContent, confirmContent } = await load();
+    const content = overlayContent({ state: 'parked', reason: 'fileNotLoaded', actions: ACTIONS.fileNotLoaded });
+    assert.strictEqual(content.line, 'Saving now could replace it on your SillyTavern with default settings, so nothing was saved. Refresh to load it again.');
+    assert.strictEqual(content.reason, 'fileNotLoaded');
+    const warning = confirmContent('turnOffProtection', content.reason);
+    assert.deepStrictEqual(warning, {
+        title: 'Turn off protection in this tab?',
+        line: 'A file didn\'t load. With protection off, an extension can save its default settings over it.',
+        confirm: 'Turn off protection',
+    });
+    assert.match(confirmContent('turnOffProtection', 'chatNotLoaded').line, /can save over newer changes/, 'other reasons keep the usual line');
+    assert.match(confirmContent('turnOffProtection', 'toString').line, /can save over newer changes/);
+    assert.strictEqual(overlayContent({ state: 'parked', reason: 'somethingNew' }).reason, null);
 });
 
 test('banner: shown only when protection is off', async () => {

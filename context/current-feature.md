@@ -1,5 +1,25 @@
 # Current Feature
 
+## User-file guard `v0.2.3`
+
+**Status:** committed on `fix/user-file-guard` and pushed for the owner's review; merge into `dev` after it. No rc tag until steps 4 and 5
+**Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E17; E6, E7, E9, E11, E12, E13, E14), ST and Memory Books findings in `ext-0.2-st-source-notes.md`
+
+**Why:** one failed read of `stmb-summary-prompts.json` made Memory Books 9.6.1 rewrite it with only its built-ins (reproduced 2026-12-20); the same pattern is in four of its files (Known Limit R32).
+
+**Change (owner decisions 2026-12-20):** a failed `GET /user/files/<name>` by this page (network error, non-2xx other than 404, a body that breaks off) marks `<name>`; while marked, every `/api/files/upload` of that name is held; the first held upload reports `fileNotLoaded` (Refresh, Turn off protection) and the page stays guarded until a reload. Generic for every user file; 404 isn't held; `chatNotLoaded` wins over it. Lease file untouched. `LEASE_VERSION` 4, `format` 1, release `0.2.3`; `CLAUDE.md` Hard Rule extended (approved).
+
+1. [x] Step 0: ST 1.19.1 routes and Memory Books 9.6.1 loaders checked (source and the loaded bundle)
+2. [x] Code, unit tests (`test/user-file-guard.test.cjs`), spec (§17), source notes, `CLAUDE.md`, README
+3. [x] Manual checks on a second instance of the test install (E14 `0.2.3` item)
+4. [ ] Check the app's slice 4 code (`memory-books.js`, `st-selectors.js` `promptsFile`) once slice 4 is merged: its reads clear or set a mark as expected, a Restore after a failed read is held until Refresh
+5. [ ] In a visible Chrome: Refresh from the `fileNotLoaded` overlay brings no "Leave site?" prompt (headless Chrome showed none)
+6. [ ] Commit and push the branch (review), merge into `dev`, push, tag **`v0.2.3-rc.1`**
+7. [ ] App re-pins `v0.2.3-rc.1`: `fileNotLoaded` → a new `ParkReason`, scrim strings, Compose test, phone check
+8. [ ] Release 0.2.3: PR `dev` → `main`, tag `v0.2.3`, merge `main` back into `dev`
+
+---
+
 ## Chat-load guard `v0.2.2`
 
 **Status:** `v0.2.2` released (squash merge `c2438bf` on `main`, tag `v0.2.2`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.2`
@@ -64,6 +84,13 @@
 
 ## History
 
+### 2026-12-20 — User-file guard (for `v0.2.3-rc.1`)
+- When one read of a Memory Books file fails (a network error, a non-OK answer, a body that breaks off), Memory Books uploads its defaults over the file (custom prompts gone, upload answered 200, nothing shown). The wrapper now marks a file whose `GET /user/files/<name>` failed and holds every `/api/files/upload` of that name; the first held upload shows `fileNotLoaded` ("A file didn't load": Refresh, Turn off protection with its own warning line). Once held, the page stays guarded until a reload; the lease file isn't touched
+- Owner decisions: a generic rule for every user file (no extension names); a parked overlay like `chatNotLoaded`, which wins when both apply; a 404 is "missing" (ST's only meaning for it) and isn't held, so first-run creation works. Fail closed: an upload body without a readable name is held while any file is marked; an undecodable read path marks every file. Held uploads aren't aborted before a reload. XHR reads and uploads are watched too
+- Not guarded (E13): a file that answers 2xx but Memory Books judges invalid; a proxy answering 404 for a file that exists; another extension that reads, fails, then uploads the same name on purpose (held until Refresh). A Memory Books job waiting behind a held upload is dropped on Refresh without notice (its queue is in memory); a failing side-prompts read shows the overlay at page load (Memory Books reads that file at startup)
+- Verified in headless Chrome on a second instance of the test install with its own data, Memory Books 9.6.1: summary prompts blocked and 503, side prompts blocked at load, first run and a deleted file (404), a memory while the read fails (no model call), a reply and its save, two pages, Turn off protection. 502 / 500 / 429 / 401 and a broken-off body unit-tested only. Not yet checked: the app's slice 4 prompt reads and writes through the page; the app's scrim
+- `manifest.json` and `EXTENSION_VERSION` `0.2.3`, `LEASE_VERSION` 4, `format` 1
+
 ### 2026-12-15 — Chat-load guard (for `v0.2.2-rc.1`)
 - When SillyTavern's load of the open chat fails (network error, non-2xx, a body that breaks off), it adds the greeting and saves, replacing the whole chat file (with the matching `integrity` after a re-read, so its own check passes). The wrapper now marks the page on such a failure and holds every chat save while marked; the first held save shows `chatNotLoaded` ("This chat didn't load": Refresh, Turn off protection). Once a save is held the page stays guarded until a reload; the lease file isn't touched
 - Owner decisions: page-level mark; loads matched to the open chat by body and ST's context when sent (ST's own `renamePastChats` and Memory Books read other chats); an unreadable body or no context marks but never clears; an abort never marks. Group chats: a network error saves nothing at once, but the next save would; it's held too
@@ -77,9 +104,5 @@
 - Gotcha: with the server really down the overlay comes after 20 s, and a lease write or Take over anyway takes longer to give up (E13)
 - Verified in headless Chrome on a second instance of the test install with empty data: short and long drops, a hung server, Refresh, two pages. The app: verified on rc.1 (same code as `v0.2.1`): R4, R6, N1 on the emulator
 - `manifest.json` and `EXTENSION_VERSION` `0.2.1`, `LEASE_VERSION` 2, `format` 1
-
-### 2026-11-28 — README: the Connect press after a takeover
-- README's "What you'll see" now says that after a takeover the page presses SillyTavern's Connect button once if no model is connected, without changing Auto-connect (spec E10: after Use here, Take over anyway or the app's takeover, not on a normal load or an automatic claim)
-- Docs only: no code change, no version bump, `LEASE_VERSION` 1
 
 Older entries: `context/history.md`

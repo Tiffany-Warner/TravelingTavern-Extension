@@ -40,6 +40,8 @@ After you take over, the page reloads and, if no model is connected, the extensi
 
 **"This chat didn't load"** appears when SillyTavern couldn't load the open chat and then tried to save it: that save would replace the whole chat with just the greeting, so it is held. **Refresh** loads the chat again; anything typed since is lost, never the chat.
 
+**"A file didn't load"** appears when an extension (for example Memory Books) couldn't read one of its files and then tried to save its default settings over it: that save is held, so your file stays as it was. **Refresh** reads the file again.
+
 Small pop-up messages tell you when:
 
 - Your SillyTavern version hasn't been tested with the extension (it still works, just a little more carefully)
