@@ -155,7 +155,10 @@
         '/api/tokenizers/*/count',
     ]);
 
-    /** Chat saves: the only held requests aborted before a reload (spec E7, E15). */
+    /**
+     * Chat saves: the only held requests ever aborted, before a reload (spec E7, E15) or once the open
+     * chat's load is over (spec E16).
+     */
     const CHAT_SAVE_PATHS = Object.freeze(['/api/chats/save', '/api/chats/group/save']);
 
     /**
@@ -164,6 +167,26 @@
      */
     const CHAT_LOAD_PATH = '/api/chats/get';
     const GROUP_CHAT_LOAD_PATH = '/api/chats/group/get';
+
+    /**
+     * What ST awaits before it loads the open chat, with the page's chat already emptied (spec E16, E15):
+     * a character in short form (`unshallowCharacter()`), and a group ST saves first (`openGroupChat()`,
+     * `createNewGroupChat()`, `validateGroup()`). Confirmed in ST 1.19.1.
+     */
+    const CHARACTER_READ_PATH = '/api/characters/get';
+    const GROUP_EDIT_PATH = '/api/groups/edit';
+
+    /** ST's answer for a chat with no file, `[]` or `{}`: at most this many bytes (spec E16, E15). */
+    const EMPTY_CHAT_BYTES = 2;
+
+    /**
+     * After an answer ST goes on with a few ms later (spec E16): how long it counts as running at most, if
+     * what follows (the next request, the chat in the page) isn't seen first.
+     */
+    const CHAT_LOAD_SETTLE_MS = 100;
+
+    /** From the first chat save held during a load until the ways out are offered (spec E16). */
+    const CHAT_LOAD_WAIT_MS = 30000;
 
     /**
      * The user-file guard (spec E17, E15): a failed `GET` of `USER_FILES_PATH` + name holds every
@@ -705,6 +728,56 @@
         return fields.file_name === chatId && fields.avatar_url === character.avatar;
     }
 
+    /** Whether every message was typed by the user: true for an empty chat (spec E16). */
+    function onlyTyped(chat) {
+        return chat.every((message) => isObject(message) && message.is_user === true);
+    }
+
+    /**
+     * What the chat-load guard needs to know about the open chat (spec E16), from ST's context.
+     * @param {unknown} context A fresh ST context, or null.
+     * @returns {{ key: string|null, group: boolean, empty: boolean, bare: boolean, metadata: unknown, hasIntegrity: boolean } | null}
+     *     Null when the context can't be read. `key` names the open chat, null when none is open;
+     *     `empty`: no message in the page (or none that can be read); `bare`: none but typed ones (a
+     *     message sent while the chat loads); `metadata`: ST's current object, a new one with every
+     *     character chat it puts in the page; `hasIntegrity`: its metadata carry ST's `integrity`, which
+     *     ST sets once a chat is there (true when the context has no metadata field to judge by).
+     */
+    function openChatState(context) {
+        if (!isObject(context) || typeof context.getCurrentChatId !== 'function') return null;
+        let chatId;
+        try {
+            chatId = context.getCurrentChatId();
+        } catch (error) {
+            return null;
+        }
+        const group = context.groupId !== null && context.groupId !== undefined;
+        const character = Array.isArray(context.characters) ? context.characters[context.characterId] : null;
+        const owner = group ? 'group' : isObject(character) && character.avatar;
+        const chat = Array.isArray(context.chat) ? context.chat : [];
+        return {
+            key: chatId && owner ? JSON.stringify([group, owner, chatId]) : null,
+            group,
+            empty: chat.length === 0,
+            bare: onlyTyped(chat),
+            metadata: context.chatMetadata,
+            hasIntegrity: !isObject(context.chatMetadata) || Boolean(context.chatMetadata.integrity),
+        };
+    }
+
+    /**
+     * Whether a chat save is the open chat's (spec E16), matched as its load is: a character chat by
+     * `file_name` and `avatar_url`, a group chat by `id`.
+     * @param {string} path Normalized pathname of a chat save.
+     * @param {unknown} body The request body.
+     * @param {unknown} context A fresh ST context, or null.
+     * @returns {boolean|null} True or false; null when the body or the context can't be read (a
+     *     compressed body, a `Request`): held like the open chat's (fail closed).
+     */
+    function isOpenChatSave(path, body, context) {
+        return isOpenChatLoad(matchesEndpoint(path, '/api/chats/group/save') ? GROUP_CHAT_LOAD_PATH : CHAT_LOAD_PATH, body, context);
+    }
+
     /**
      * The file a user-file read names (spec E17): the rest of the path after `/user/files/` (a prefix
      * before it is allowed: ST behind a reverse-proxy subpath), URL-decoded as ST decodes it, compared
@@ -784,19 +857,29 @@
      * Held requests (spec E6, E7): only each one's path and reject function are kept, never the
      * request, so no code path can send one later.
      * @param {() => Error} makeAbortError Makes the AbortError a rejected request gets.
-     * @returns {{ add: Function, abortChatSaves: Function, size: Function }} The registry.
+     * @returns {{ add: Function, abort: Function, abortChatSaves: Function, size: Function }} The registry.
      */
     function createHeldRegistry(makeAbortError) {
         const held = new Set();
         return {
             /**
              * Keeps a held request's path and reject function.
-             * @returns {() => void} Removes the entry (e.g. when its own signal aborts).
+             * @returns {object} The entry, for `remove`, `abort` and `has`.
              */
             add(path, reject) {
                 const entry = { path, reject };
                 held.add(entry);
-                return () => { held.delete(entry); };
+                return entry;
+            },
+            /** Removes an entry (e.g. when its own signal aborts). */
+            remove(entry) {
+                held.delete(entry);
+            },
+            /** Whether an entry is still held. */
+            has: (entry) => held.has(entry),
+            /** Rejects one held request with an AbortError (a chat save, spec E16); it is never sent. */
+            abort(entry) {
+                if (held.delete(entry)) entry.reject(makeAbortError());
             },
             /**
              * Before a reload: rejects held chat saves with an AbortError; held reads stay pending.
@@ -823,24 +906,261 @@
      * @param {string} path Normalized pathname.
      * @param {AbortSignal|null} signal The request's signal.
      * @param {() => Error} makeAbortError Makes an AbortError.
+     * @param {(entry: object) => void} [onHeld] Gets the registry entry (not when already aborted).
      * @returns {Promise<never>} Never resolves.
      */
-    function holdFetch(held, path, signal, makeAbortError) {
+    function holdFetch(held, path, signal, makeAbortError, onHeld = () => {}) {
         return new Promise((resolve, reject) => {
             if (signal && signal.aborted) {
                 reject(makeAbortError());
                 return;
             }
             const onAbort = () => {
-                remove();
+                held.remove(entry);
                 reject(makeAbortError());
             };
-            const remove = held.add(path, (error) => {
+            const entry = held.add(path, (error) => {
                 if (signal) signal.removeEventListener('abort', onAbort);
                 reject(error);
             });
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
+            onHeld(entry);
         });
+    }
+
+    /**
+     * Watches whether the open chat is in the page yet (spec E16). Until it is, a save of it would write
+     * an empty or partly loaded chat over the file, so the wrapper holds it; it is never sent, and ends
+     * with an AbortError once nothing here applies any more (ST waits for a running save, so a held one
+     * must end).
+     * @param {object} deps
+     * @param {() => object|null} deps.getContext A fresh ST context, or null.
+     * @param {object} deps.held The registry from createHeldRegistry.
+     * @param {object} deps.lease The page's lease (`status`, `guardsChatSave`, `chatLoadFailed`,
+     *     `holdFailedChat`, `setChatLoadOverdue`).
+     * @param {Function} deps.setTimeout Timer.
+     * @param {Function} deps.clearTimeout Clears it.
+     * @param {Function} deps.log Logger.
+     * @returns {object} `loadStarted`, `loadSucceeded`, `loadFailed`, `loadAborted`, `preparing`,
+     *     `chatChanged`, `recheck`, `judge` and `keep`.
+     */
+    function createChatLoadWatch({ getContext, held, lease, setTimeout, clearTimeout, log }) {
+        /** ST's loads of the open chat not over yet: `landing` once the answer is read but not in the page. */
+        const loads = new Set();
+        /** Requests ST awaits before such a load: `over` once answered, until the load starts. */
+        const steps = new Set();
+        /** The chat whose load found no file: ST saves its greetings before it sets `integrity`. */
+        let newChat = null;
+        /** Chat saves held here, with the chat open when they were asked for. */
+        let saves = [];
+        let timer = null;
+
+        const openChat = () => openChatState(getContext());
+        const sameChat = (key, chat) => key === null || key === chat.key;
+
+        /** Whether a load still runs, or its messages aren't in the page yet. */
+        const running = (load, chat) => !load.landing
+            || (chat.bare && (load.group || load.metadata === chat.metadata));
+
+        /** Whether a request ST may await before the open chat's load runs, with the page's chat emptied. */
+        const before = (step, chat) => (chat.group || !step.groupOnly)
+            && (chat.empty || (chat.bare && step.fromEmpty && sameChat(step.key, chat)));
+
+        /**
+         * Why the open chat isn't there yet.
+         * @param {object|null} chat From openChatState.
+         * @returns {'loading'|'preparing'|'noIntegrity'|null} Null when it is there, or none is open.
+         */
+        function missing(chat) {
+            if (chat === null) return loads.size > 0 ? 'loading' : null;
+            if (chat.key === null) return null;
+            if (Array.from(loads).some((load) => sameChat(load.key, chat) && running(load, chat))) return 'loading';
+            if (Array.from(steps).some((step) => before(step, chat))) return 'preparing';
+            return chat.hasIntegrity || newChat === chat.key ? null : 'noIntegrity';
+        }
+
+        /** Whether the page's chat was emptied for a load: no message, or one typed during a step before it. */
+        const emptied = (chat) => chat === null || chat.empty || (chat.bare && steps.size > 0);
+
+        /** Forgets the held saves in `ended`; the last one takes the timer and the shown state with it. */
+        function forget(ended) {
+            saves = saves.filter((save) => !ended.includes(save));
+            if (saves.length > 0 || timer === null) return;
+            clearTimeout(timer);
+            timer = null;
+            lease.setChatLoadOverdue(false);
+        }
+
+        /**
+         * Ends the held saves nothing holds any more: their chat is there, or another one is open. A parked
+         * page keeps them held, like every other request, until its reload or until a resume's check makes
+         * it holder again.
+         */
+        function recheck() {
+            if (saves.length === 0 || lease.status().phase === PHASE.parked) return;
+            const chat = openChat();
+            const over = (save) => !held.has(save.entry)
+                || (chat !== null && !sameChat(save.key, chat)) || missing(chat) === null;
+            const ended = saves.filter(over);
+            forget(ended);
+            if (ended.length === 0) return;
+            for (const save of ended) held.abort(save.entry);
+            log('info', 'held chat saves ended: chat loaded', { count: ended.length });
+        }
+
+        /** The open chat's load failed: its held saves stay held, now by the lease's guard until a reload. */
+        function keepFailed(key) {
+            const kept = saves.filter((save) => key === null || save.key === null || save.key === key);
+            if (kept.length > 0) lease.holdFailedChat();
+            forget(kept);
+        }
+
+        /** Drops a load or a step CHAT_LOAD_SETTLE_MS after its answer. */
+        function settle(set, item) {
+            setTimeout(() => {
+                set.delete(item);
+                recheck();
+            }, CHAT_LOAD_SETTLE_MS);
+        }
+
+        /** The load didn't end in time: the ways out, unless the chat is there after all. */
+        function atLimit() {
+            recheck();
+            if (saves.length === 0) return;
+            log('warn', 'chat still loading: ways out offered');
+            lease.setChatLoadOverdue(true);
+        }
+
+        return {
+            /**
+             * A chat load is asked for. Only one of the open chat with the page's chat emptied is ST's own
+             * (another reader, e.g. Memory Books, reads it with its messages there).
+             * @param {boolean|null} open From isOpenChatLoad.
+             * @param {boolean} group A group chat's load.
+             * @returns {object|null} The load, for loadSucceeded, loadFailed and loadAborted.
+             */
+            loadStarted(open, group) {
+                const chat = openChat();
+                if (open === false || !emptied(chat)) return null;
+                const load = { key: open && chat ? chat.key : null, group, metadata: chat && chat.metadata, landing: false };
+                newChat = null;
+                for (const step of Array.from(steps)) if (step.over) steps.delete(step);
+                loads.add(load);
+                // A save held for the chat open before ends now.
+                recheck();
+                return load;
+            },
+            /**
+             * A load's answer was read to the end; the load goes on until its messages are in the page. For
+             * a group chat ST awaits more first (`getGroupChat()`): until then or `CHAT_CHANGED`. For a
+             * character chat a few ms, so at most CHAT_LOAD_SETTLE_MS: ST may save the chat, without a
+             * greeting an empty one, before `CHAT_CHANGED`. An empty answer ends at once: a new chat.
+             * @param {object|null} load From loadStarted.
+             * @param {number} bytes The answer's size.
+             */
+            loadSucceeded(load, bytes) {
+                if (!load) return;
+                const empty = bytes <= EMPTY_CHAT_BYTES;
+                if (empty) {
+                    newChat = load.key;
+                    loads.delete(load);
+                } else {
+                    load.landing = true;
+                    if (!load.group) settle(loads, load);
+                }
+                recheck();
+            },
+            /**
+             * A load failed: the lease holds every chat save from now on; the ones held here stay held.
+             * One failing while the page unloads isn't reported and stays running.
+             * @param {object|null} load From loadStarted.
+             */
+            loadFailed(load) {
+                if (!load) return;
+                loads.delete(load);
+                keepFailed(load.key);
+            },
+            /**
+             * A load was aborted: another reader's (ST's own pass no signal), so it tells nothing.
+             * @param {object|null} load From loadStarted.
+             */
+            loadAborted(load) {
+                loads.delete(load);
+                recheck();
+            },
+            /**
+             * A request ST may await before a load is asked for.
+             * @param {string} path Normalized pathname.
+             * @returns {{ over: () => void, failed: (why: string) => void }} `over` once answered: it
+             *     counts until the load starts, at most CHAT_LOAD_SETTLE_MS longer. `failed` when it got no
+             *     answer or its body broke off: ST gives up the load, which counts as a failed one.
+             */
+            preparing(path) {
+                const chat = openChat();
+                const step = {
+                    key: chat && chat.key,
+                    groupOnly: matchesEndpoint(path, GROUP_EDIT_PATH),
+                    fromEmpty: emptied(chat),
+                    over: false,
+                };
+                steps.add(step);
+                return {
+                    over() {
+                        step.over = true;
+                        settle(steps, step);
+                    },
+                    failed(why) {
+                        const open = openChat();
+                        steps.delete(step);
+                        if (open === null || open.key === null || !before(step, open)) return;
+                        lease.chatLoadFailed({ path, openChat: true, why });
+                        keepFailed(open.key);
+                    },
+                };
+            },
+            /**
+             * ST's `CHAT_CHANGED`, seen before its other listeners run (they may start a load or await a
+             * save): the open chat is there, whatever older loads of it still run.
+             */
+            chatChanged() {
+                const chat = openChat();
+                for (const load of Array.from(loads)) {
+                    if (load.landing || (chat !== null && !chat.bare && sameChat(load.key, chat))) loads.delete(load);
+                }
+                newChat = null;
+                recheck();
+            },
+            /** After a resume's check: ends what ended while the page was parked. */
+            recheck,
+            /**
+             * Whether to hold a chat save, judged when it is asked for (a load ending or starting before it
+             * would be sent changes nothing): any while the open chat's last load failed; the open chat's,
+             * or one that can't be matched, while that chat isn't there. A new load of a failed chat counts
+             * as one still running.
+             * @param {string} path Normalized pathname of a chat save.
+             * @param {unknown} body The request body; read only while the chat isn't there.
+             * @returns {'failed'|'wait'|null} Hold it until a reload, or with `keep`; null: not held here.
+             */
+            judge(path, body) {
+                const { chatLoadFailed, chatSaveHeld } = lease.status();
+                const context = getContext();
+                const why = missing(openChatState(context));
+                const retried = !chatSaveHeld && (why === 'loading' || why === 'preparing');
+                if (chatLoadFailed && !retried) return lease.guardsChatSave(path) ? 'failed' : null;
+                if (why === null || isOpenChatSave(path, body, context) === false) return null;
+                log('warn', 'chat save held: chat not loaded yet', { path, why });
+                return 'wait';
+            },
+            /**
+             * Keeps a save judged `wait`; the first one starts the wait for the ways out.
+             * @param {object} entry Its registry entry.
+             */
+            keep(entry) {
+                const chat = openChat();
+                saves.push({ entry, key: chat && chat.key });
+                if (timer === null) timer = setTimeout(atLimit, CHAT_LOAD_WAIT_MS);
+            },
+        };
     }
 
     /**
@@ -1351,9 +1671,10 @@
             reopen: { kind: null, active: null, pending: false },
             /**
              * The chat-load guard (spec E16): `marked` while the open chat's last load failed; `holding`
-             * once a chat save was held for it, from then on until a reload.
+             * once a chat save was held for it, from then on until a reload; `overdue` while a save is
+             * held because the chat's load doesn't end.
              */
-            chatGuard: { marked: false, holding: false },
+            chatGuard: { marked: false, holding: false, overdue: false },
             /**
              * The user-file guard (spec E17): `marked`, the names whose last read by this page failed;
              * `holding`, the names an upload was held for, from then on until a reload.
@@ -1407,12 +1728,12 @@
 
         /**
          * Whether the page shows `chatNotLoaded` (spec E16): holder in the lease, a chat save held because
-         * the open chat didn't load. A page that parks for a lease reason shows that one (its ways out
+         * the open chat didn't load, or still hasn't after CHAT_LOAD_WAIT_MS. A page that parks for a lease reason shows that one (its ways out
          * reload too).
          * @returns {boolean} True while shown.
          */
         function chatNotLoaded() {
-            return page.phase === PHASE.holder && page.chatGuard.holding;
+            return page.phase === PHASE.holder && (page.chatGuard.holding || page.chatGuard.overdue);
         }
 
         /**
@@ -2153,6 +2474,26 @@
             return true;
         }
 
+        /**
+         * The open chat's load failed with a save of it already held (spec E16): `chatNotLoaded` now, and
+         * the page stays guarded until a reload.
+         * @returns {void}
+         */
+        function holdFailedChat() {
+            page.chatGuard.holding = true;
+            report();
+        }
+
+        /**
+         * A chat save waits for a load that doesn't end (spec E16): shown as `chatNotLoaded` while it does.
+         * @param {boolean} overdue Whether it is so now.
+         * @returns {void}
+         */
+        function setChatLoadOverdue(overdue) {
+            page.chatGuard.overdue = overdue;
+            report();
+        }
+
         // ---- User-file guard (spec E17) ----------------------------------------------------------
 
         /**
@@ -2302,6 +2643,8 @@
             chatLoadFailed,
             chatLoadSucceeded,
             guardsChatSave,
+            holdFailedChat,
+            setChatLoadOverdue,
             userFileReadFailed,
             userFileReadSucceeded,
             guardsUpload,
@@ -2385,6 +2728,8 @@
         isChatSave,
         isChatLoad,
         isOpenChatLoad,
+        isOpenChatSave,
+        openChatState,
         userFileName,
         uploadName,
         isUpload,
@@ -2403,6 +2748,10 @@
         CHAT_SAVE_PATHS,
         CHAT_LOAD_PATH,
         GROUP_CHAT_LOAD_PATH,
+        CHARACTER_READ_PATH,
+        GROUP_EDIT_PATH,
+        CHAT_LOAD_WAIT_MS,
+        CHAT_LOAD_SETTLE_MS,
         UNKNOWN_FILE,
         GENERATION_PATHS,
         CONNECT_BUTTONS,
@@ -2540,17 +2889,23 @@
             // A chat save notes when it started (here, before the lease check): spec E8's save wait.
             const saveMark = isChatSave(path) ? ctx.lease.chatSaveMark() : null;
             // A chat load is matched to the open chat now, when ST sends it (spec E16).
-            const load = isChatLoad(path) ? { path, openChat: openChatLoad(win, path, init) } : null;
+            const load = isChatLoad(path) ? startChatLoad(win, ctx, path, init) : null;
+            const step = isChatLoadStep(path) ? ctx.chatWatch.preparing(path) : null;
             const fileName = method === 'GET' ? userFileName(path) : null;
             const send = () => {
                 if (isGeneration(path, method)) return sendGeneration(win, ctx, path, () => ctx.originalFetch(input, init), hold);
                 if (saveMark !== null) return sendChatSave(ctx, saveMark, () => ctx.originalFetch(input, init));
                 if (load) return sendChatLoad(win, ctx, load, () => ctx.originalFetch(input, init));
+                if (step) return sendChatLoadStep(win, ctx, path, step, () => ctx.originalFetch(input, init));
                 if (fileName !== null) return sendUserFileRead(win, ctx, { path, name: fileName }, () => ctx.originalFetch(input, init));
                 return ctx.originalFetch(input, init);
             };
             // An upload is matched by its body's file name (spec E17); a Request's body can't be read here.
             const body = init ? init.body : undefined;
+            // A save of a chat that isn't there (spec E16): never sent, also when a load ends meanwhile.
+            const judged = saveMark !== null ? ctx.chatWatch.judge(path, body) : null;
+            if (judged === 'failed') return hold();
+            if (judged === 'wait') return holdFetch(ctx.held, path, signal, ctx.makeAbortError, ctx.chatWatch.keep);
             return ctx.lease.gate(path, method, body).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
         };
     }
@@ -2583,9 +2938,37 @@
         }
     }
 
-    /** Whether a chat load is the open chat's (spec E16); null when its body can't be read. */
-    function openChatLoad(win, path, init) {
-        return isOpenChatLoad(path, init ? init.body : undefined, stContext(win));
+    /** A chat load ST asks for: matched to the open chat (null: its body can't be read) and watched (spec E16). */
+    function startChatLoad(win, ctx, path, init) {
+        const openChat = isOpenChatLoad(path, init ? init.body : undefined, stContext(win));
+        return { path, openChat, watched: ctx.chatWatch.loadStarted(openChat, matchesEndpoint(path, GROUP_CHAT_LOAD_PATH)) };
+    }
+
+    /** Whether ST may await this request before it loads the open chat (spec E16). */
+    function isChatLoadStep(path) {
+        return matchesEndpoint(path, CHARACTER_READ_PATH) || matchesEndpoint(path, GROUP_EDIT_PATH);
+    }
+
+    /**
+     * Sends a request ST awaits before a chat load (spec E16) and tells the watch when ST goes on: at the
+     * headers of a group edit (ST doesn't read its body) or of a non-2xx answer, else once the body is
+     * read. Without an answer, or with a body that breaks off, ST gives up the load.
+     */
+    function sendChatLoadStep(win, ctx, path, step, request) {
+        const failed = (error) => {
+            if ((error && error.name === 'AbortError') || ctx.unloading) step.over();
+            else step.failed('network');
+        };
+        return request().then((response) => {
+            if (!response.ok || matchesEndpoint(path, GROUP_EDIT_PATH)) {
+                step.over();
+                return response;
+            }
+            return trackBody(win, response, { end: step.over, error: failed, cancel: step.over, untracked: step.over });
+        }, (error) => {
+            failed(error);
+            throw error;
+        });
     }
 
     /**
@@ -2595,8 +2978,17 @@
      */
     function sendChatLoad(win, ctx, load, request) {
         return sendWatchedRead(win, ctx, request, {
-            failed: (why) => { ctx.lease.chatLoadFailed(Object.assign({ why }, load)); },
-            succeeded: () => { ctx.lease.chatLoadSucceeded(load); },
+            failed: (why) => {
+                ctx.lease.chatLoadFailed(Object.assign({ why }, load));
+                ctx.chatWatch.loadFailed(load.watched);
+            },
+            succeeded: (bytes) => {
+                ctx.lease.chatLoadSucceeded(load);
+                ctx.chatWatch.loadSucceeded(load.watched, bytes);
+            },
+            aborted: () => { ctx.chatWatch.loadAborted(load.watched); },
+            // Its size isn't known: not an empty answer.
+            untracked: () => { ctx.chatWatch.loadSucceeded(load.watched, Infinity); },
             counts: () => true,
         });
     }
@@ -2615,12 +3007,15 @@
 
     /**
      * Sends a read the guards watch (spec E16, E17): `on.failed(why)` on a network error, on a non-2xx
-     * answer whose status `on.counts`, or when a 2xx body breaks off; `on.succeeded()` once a 2xx body
-     * is read to the end. An abort or a failure while the page unloads tells nothing.
+     * answer whose status `on.counts`, or when a 2xx body breaks off; `on.succeeded(bytes)` once a 2xx
+     * body is read to the end. Optional: `on.aborted` when it is aborted or its body cancelled,
+     * `on.untracked` when its body can't be watched. Otherwise an abort or a failure while the page unloads tells nothing.
      */
     function sendWatchedRead(win, ctx, request, on) {
+        const aborted = on.aborted || (() => {});
         const failedUnlessAborted = (error) => {
-            if (!(error && error.name === 'AbortError') && !ctx.unloading) on.failed('network');
+            if (error && error.name === 'AbortError') aborted();
+            else if (!ctx.unloading) on.failed('network');
         };
         return request().then((response) => {
             if (!response.ok) {
@@ -2630,8 +3025,8 @@
             return trackBody(win, response, {
                 end: on.succeeded,
                 error: failedUnlessAborted,
-                cancel: () => {},
-                untracked: () => {},
+                cancel: aborted,
+                untracked: on.untracked || (() => {}),
             });
         }, (error) => {
             failedUnlessAborted(error);
@@ -2656,7 +3051,7 @@
                 throw error;
             }
             return pending.then((response) => trackBody(win, response, {
-                end,
+                end: () => end(),
                 error: () => end(),
                 cancel: () => end(),
                 untracked: () => {
@@ -2683,25 +3078,27 @@
     }
 
     /**
-     * The same response, with its body passed through a stream of the lease's own (spec E8, E16): `on.end`
-     * when the body is fully read (no body: at once), `on.error(error)` when reading it fails,
+     * The same response, with its body passed through a stream of the lease's own (spec E8, E16):
+     * `on.end(bytes)` when the body is fully read (no body: at once, 0), `on.error(error)` when reading it fails,
      * `on.cancel` when it is cancelled. A response that can't be rebuilt is returned as it is, after
      * `on.untracked`.
      */
     function trackBody(win, response, on) {
         if (!response.body) {
-            on.end();
+            on.end(0);
             return response;
         }
         const reader = response.body.getReader();
+        let bytes = 0;
         const stream = new win.ReadableStream({
             async pull(controller) {
                 try {
                     const { done, value } = await reader.read();
                     if (done) {
-                        on.end();
+                        on.end(bytes);
                         controller.close();
                     } else {
+                        bytes += value.byteLength;
                         controller.enqueue(value);
                     }
                 } catch (error) {
@@ -2740,7 +3137,13 @@
             const target = targets.get(this);
             if (!target || !isServerData(target.path, target.method)) return send.apply(this, args);
             const xhr = this;
-            const hold = () => { ctx.held.add(target.path, () => xhr.abort()); };
+            const hold = () => ctx.held.add(target.path, () => xhr.abort());
+            const judged = isChatSave(target.path) ? ctx.chatWatch.judge(target.path, args[0]) : null;
+            if (judged !== null) {
+                const entry = hold();
+                if (judged === 'wait') ctx.chatWatch.keep(entry);
+                return undefined;
+            }
             const generation = isGeneration(target.path, target.method);
             const fileName = target.method === 'GET' ? userFileName(target.path) : null;
             if (fileName !== null) watchXhrFileRead(ctx, xhr, { path: target.path, name: fileName });
@@ -2750,7 +3153,8 @@
                 if (!generation && ctx.lease.decideNow(target.path, target.method) === 'send'
                     && !ctx.lease.guardsChatSave(target.path)
                     && !ctx.lease.guardsUpload(target.path, args[0])) return send.apply(this, args);
-                return hold();
+                hold();
+                return undefined;
             }
             const sendNow = () => {
                 try {
@@ -2804,7 +3208,7 @@
 
     /**
      * sendBeacon can't wait for a lease check: refused (false) unless holder (spec E6), for a chat
-     * save the chat-load guard holds (spec E16), and for an upload while any user file is marked (its
+     * save the chat-load guard holds or a chat not loaded yet (spec E16), and for an upload while any user file is marked (its
      * body isn't read: spec E17).
      */
     function wrapBeacon(win, ctx) {
@@ -2813,7 +3217,8 @@
         const beacon = nav.sendBeacon;
         nav.sendBeacon = function sendBeacon(url, data) {
             const path = requestPath(url);
-            if (ctx.lease.status().phase !== PHASE.holder || ctx.lease.guardsChatSave(path)
+            if (ctx.lease.status().phase !== PHASE.holder
+                || (isChatSave(path) && ctx.chatWatch.judge(path, data) !== null)
                 || ctx.lease.guardsUpload(path, undefined)) return false;
             return beacon.call(nav, url, data);
         };
@@ -2849,7 +3254,7 @@
      * and holds again if no other page claimed; a back/forward-cache restore (`pageshow`) reloads. Not in
      * the app's page: the app releases from Kotlin.
      */
-    function wireDesktopRelease(win, lease, reloadPage) {
+    function wireDesktopRelease(win, lease, reloadPage, onResumed) {
         win.addEventListener('pagehide', () => { lease.release('pagehide'); });
         win.addEventListener('pageshow', (event) => {
             if (event.persisted && lease.restoredFromCache().reload) reloadPage();
@@ -2857,7 +3262,7 @@
         const doc = win.document;
         if (!doc || typeof doc.addEventListener !== 'function') return;
         doc.addEventListener('freeze', () => { lease.release('freeze'); });
-        doc.addEventListener('resume', () => { lease.resumeAfterFreeze(); });
+        doc.addEventListener('resume', () => { lease.resumeAfterFreeze().then(onResumed); });
     }
 
     /**
@@ -2874,10 +3279,11 @@
      * @param {Function} deps.clearTimeout Clears it.
      * @param {(selector: string) => { click: Function, classList: object }|null} deps.querySelector Finds
      *     ST's connect button.
+     * @param {() => void} [deps.onChatChanged] Runs first on ST's `CHAT_CHANGED` (spec E16).
      * @returns {{ attach: (context: object) => void, afterAppReady: () => Promise<void> }} `attach`
      *     subscribes to ST's events once its context exists.
      */
-    function createStHooks({ getContext, lease, post, log, setTimeout, clearTimeout, querySelector }) {
+    function createStHooks({ getContext, lease, post, log, setTimeout, clearTimeout, querySelector, onChatChanged = () => {} }) {
         const fresh = () => {
             try {
                 return getContext();
@@ -2959,7 +3365,13 @@
         /** Subscribes to ST's events. `APP_READY` fires again for a late listener (ST's auto-fire events). */
         function attach(context) {
             const { eventSource, eventTypes } = context;
-            eventSource.on(eventTypes.CHAT_CHANGED, () => { lease.recordChat(activeFromContext(fresh())); });
+            // Before the extensions' listeners, which ST awaits one by one (spec E16).
+            const chatChanged = () => {
+                onChatChanged();
+                lease.recordChat(activeFromContext(fresh()));
+            };
+            if (typeof eventSource.makeFirst === 'function') eventSource.makeFirst(eventTypes.CHAT_CHANGED, chatChanged);
+            else eventSource.on(eventTypes.CHAT_CHANGED, chatChanged);
             eventSource.on(eventTypes.ONLINE_STATUS_CHANGED, () => { lease.setConnected(isConnected(fresh())); });
             eventSource.on(eventTypes.APP_READY, () => { afterAppReady(); });
         }
@@ -2977,8 +3389,9 @@
      * @param {object} lease The page's lease.
      * @param {(type: string, payload: object) => void} post Reports.
      * @param {Function} log Logger.
+     * @param {() => void} onChatChanged Runs on ST's `CHAT_CHANGED` (spec E16).
      */
-    function wireSillyTavern(win, lease, post, log) {
+    function wireSillyTavern(win, lease, post, log, onChatChanged) {
         const getContext = () => (win.SillyTavern && typeof win.SillyTavern.getContext === 'function'
             ? win.SillyTavern.getContext() : null);
         const hooks = createStHooks({
@@ -2990,6 +3403,7 @@
             clearTimeout: (id) => win.clearTimeout(id),
             querySelector: (selector) => (win.document && typeof win.document.querySelector === 'function'
                 ? win.document.querySelector(selector) : null),
+            onChatChanged,
         });
         const attach = (retry) => {
             let context = null;
@@ -3195,8 +3609,16 @@
         const { lease, csrf, post } = createPageLease(win, originalFetch, log, whenActive);
         const makeAbortError = () => new win.DOMException('TravelingTavern: request held while parked', 'AbortError');
         const held = createHeldRegistry(makeAbortError);
+        const chatWatch = createChatLoadWatch({
+            getContext: () => stContext(win),
+            held,
+            lease,
+            setTimeout: (fn, ms) => win.setTimeout(fn, ms),
+            clearTimeout: (id) => win.clearTimeout(id),
+            log,
+        });
         // `unloading`: a chat load or user-file read failing while the page leaves doesn't mark (spec E16, E17).
-        const ctx = { lease, held, csrf, originalFetch, makeAbortError, log, unloading: false };
+        const ctx = { lease, held, csrf, originalFetch, makeAbortError, log, chatWatch, unloading: false };
         win.addEventListener('pagehide', () => { ctx.unloading = true; });
         win.addEventListener('pageshow', () => { ctx.unloading = false; });
 
@@ -3237,9 +3659,9 @@
             }, { once: true });
         }
         // The app releases from Kotlin (app spec A5).
-        if (source === 'extension') wireDesktopRelease(win, lease, reloadPage);
+        if (source === 'extension') wireDesktopRelease(win, lease, reloadPage, chatWatch.recheck);
         startAndReport(win, lease, post, originalFetch, afterOutcome);
-        wireSillyTavern(win, lease, post, log);
+        wireSillyTavern(win, lease, post, log, chatWatch.chatChanged);
         return true;
     }
     if (typeof module !== 'undefined' && module.exports) {

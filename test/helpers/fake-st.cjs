@@ -20,14 +20,19 @@ function createEventSource() {
             listeners.get(event).push(fn);
             if (event === EVENT_TYPES.APP_READY && fired.has(event)) fn(...fired.get(event));
         },
+        makeFirst(event, fn) {
+            if (!listeners.has(event)) listeners.set(event, []);
+            listeners.get(event).unshift(fn);
+        },
         removeListener(event, fn) {
             const list = listeners.get(event) || [];
             const index = list.indexOf(fn);
             if (index !== -1) list.splice(index, 1);
         },
-        emit(event, ...args) {
+        /** ST awaits its listeners one by one. */
+        async emit(event, ...args) {
             if (event === EVENT_TYPES.APP_READY) fired.set(event, args);
-            for (const fn of [...(listeners.get(event) || [])]) fn(...args);
+            for (const fn of [...(listeners.get(event) || [])]) await fn(...args);
         },
         count: (event) => (listeners.get(event) || []).length,
     };

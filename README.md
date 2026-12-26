@@ -38,7 +38,9 @@ After you take over, the page reloads and, if no model is connected, the extensi
 
 ![The warning before Take over anyway](docs/images/overlay-warning.png)
 
-**"This chat didn't load"** appears when SillyTavern couldn't load the open chat and then tried to save it: that save would replace the whole chat with just the greeting, so it is held. **Refresh** loads the chat again; anything typed since is lost, never the chat.
+**"This chat didn't load"** appears when SillyTavern couldn't load the open chat and then tried to save it: that save would replace the whole chat with just the greeting, so it is held. **Refresh** loads the chat again; anything typed since is lost, never the chat. It also appears when a chat is still loading after 30 seconds and something tried to save it; then it goes away by itself if the chat arrives.
+
+While a chat is loading, saving it is held too, because the page has no messages yet. SillyTavern may then show "Chat could not be saved": your chat is safe, and the next save works as usual.
 
 **"A file didn't load"** appears when an extension (for example Memory Books) couldn't read one of its files and then tried to save its default settings over it: that save is held, so your file stays as it was. **Refresh** reads the file again.
 
