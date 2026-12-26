@@ -192,6 +192,18 @@
     const CHAT_LOAD_WAIT_MS = 30000;
 
     /**
+     * Chat saves in order (spec E18): how long a running save may take, from its start, before a newer one
+     * of the same chat waiting for it cancels it. ST 1.20.1 asks for the next save after 60 s and gives
+     * that one 60 s too. Doubled after each cancel, at most to the max, so a link on which every save needs
+     * longer still gets one through; back to the start after a save that worked.
+     */
+    const SAVE_BOUND_MS = 120000;
+    const SAVE_BOUND_MAX_MS = 480000;
+
+    /** How long a read of a chat waits for that chat's saves at most (spec E18); then it goes on. */
+    const READ_AFTER_SAVE_MAX_MS = 120000;
+
+    /**
      * The user-file guard (spec E17, E15): a failed `GET` of `USER_FILES_PATH` + name holds every
      * `UPLOAD_PATH` upload of that name until a reload. Confirmed in ST 1.19.1 (`createRouteHandler` in
      * `src/users.js`: 404 only for a missing file; `src/endpoints/files.js` `/upload`). `UNKNOWN_FILE`
@@ -929,6 +941,233 @@
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
             onHeld(entry);
         });
+    }
+
+    /**
+     * Which chat a chat save or load is about, from its body (spec E18).
+     * @param {string} path Normalized pathname of a chat save or load.
+     * @param {unknown} body The request body (ST sends a JSON string).
+     * @returns {{ key: string, integrity: unknown, special: boolean }|null} `integrity`: the saved chat's;
+     *     `special`: a forced save or a new chat's. Null when the body can't be read: it may be any chat's.
+     */
+    function chatRequestFacts(path, body) {
+        if (typeof body !== 'string') return null;
+        let fields;
+        try {
+            fields = JSON.parse(body);
+        } catch (error) {
+            return null;
+        }
+        if (!isObject(fields)) return null;
+        const group = matchesEndpoint(path, GROUP_CHAT_LOAD_PATH) || matchesEndpoint(path, '/api/chats/group/save');
+        const parts = group ? [fields.id] : [fields.avatar_url, fields.file_name];
+        if (parts.some((part) => part === undefined || part === null)) return null;
+        const header = Array.isArray(fields.chat) && isObject(fields.chat[0]) ? fields.chat[0].chat_metadata : null;
+        return {
+            key: JSON.stringify([group, ...parts.map(String)]),
+            integrity: isObject(header) ? header.integrity : undefined,
+            special: Boolean(fields.force || fields.new_chat),
+        };
+    }
+
+    /**
+     * Sends the saves of a chat one after the other (spec E18). ST 1.20.1 stops waiting for a save after
+     * 60 s without cancelling it, so an older save could land after a newer one and replace it. Every save
+     * holds the whole chat, so of several waiting ones only the newest goes out.
+     * @param {object} deps
+     * @param {() => number} deps.now Monotonic clock (ms).
+     * @param {Function} deps.setTimeout Timer.
+     * @param {Function} deps.clearTimeout Clears it.
+     * @param {() => Error} deps.makeAbortError Makes an AbortError.
+     * @param {Function} deps.log Logger.
+     * @returns {{ save: Function, read: Function, has: Function, abortWaiting: Function }} The order.
+     */
+    function createChatSaveOrder({ now, setTimeout, clearTimeout, makeAbortError, log }) {
+        /** Saves running (`controller` set) or waiting, in the order they were asked for. */
+        let jobs = [];
+        /** Reads waiting for a chat's saves. */
+        const reads = new Set();
+        let bound = SAVE_BOUND_MS;
+
+        /** A request's facts, read only once two requests have to be compared. */
+        function facts(item) {
+            if (item.facts === undefined) item.facts = chatRequestFacts(item.path, item.body);
+            return item.facts;
+        }
+
+        /** Whether two requests are, or may be, about the same chat. */
+        function sameChat(a, b) {
+            return facts(a) === null || facts(b) === null || facts(a).key === facts(b).key;
+        }
+
+        /** Whether `newer` holds everything `older` does, so its outcome can stand for both. */
+        function covers(newer, older) {
+            if (!newer.shared || !older.shared || !facts(newer) || !facts(older)) return false;
+            const [a, b] = [facts(newer), facts(older)];
+            return a.key === b.key && Boolean(a.integrity) && a.integrity === b.integrity && !a.special && !b.special;
+        }
+
+        const isBlocked = (job) => jobs.slice(0, jobs.indexOf(job)).some((other) => sameChat(other, job));
+        const blocks = (job) => jobs.slice(jobs.indexOf(job) + 1).some((other) => !other.controller && sameChat(other, job));
+
+        /**
+         * How long a running save may take. One no waiting save covers (another chat's, a forced one, a body
+         * that can't be read) gets the most: once cancelled, its messages may be nowhere else.
+         */
+        const boundFor = (job) => (jobs.some((other) => !other.controller && covers(other, job)) ? bound : SAVE_BOUND_MAX_MS);
+
+        /** Settles a save's caller: `response`, `error`, or neither for one the lease holds. */
+        function settle(job, outcome) {
+            if (outcome.error) job.reject(outcome.error);
+            else job.resolve(outcome.response || job.hold());
+        }
+
+        /**
+         * Tells the older saves a job stands for how it ended. An integrity refusal isn't shared: each
+         * caller would open ST's pop-up, and an overwrite confirmed in an older one saves older messages.
+         */
+        async function settleOlder(older, outcome) {
+            if (older.length === 0) return;
+            let share = () => outcome;
+            if (outcome.response) {
+                const { ok, status, statusText } = outcome.response;
+                const text = ok ? '{"ok":true}' : await outcome.response.clone().text().catch(() => '');
+                share = () => (!ok && text.includes('"integrity"')
+                    ? { error: makeAbortError() }
+                    : { response: new Response(text, ok ? undefined : { status, statusText }) });
+            } else if (!outcome.error) {
+                share = (own) => own || outcome;
+            }
+            for (const { job, own } of older) settle(job, share(own));
+        }
+
+        /**
+         * A running save ended. One that didn't work isn't reported while a newer one that covers it waits:
+         * that one's outcome counts for both.
+         * @param {object} job The save.
+         * @param {object} outcome As for settle; `cancelled` for one cancelled at the bound.
+         */
+        function finish(job, outcome) {
+            if (!jobs.includes(job)) return;
+            jobs = jobs.filter((other) => other !== job);
+            clearTimeout(job.timer);
+            const worked = Boolean(outcome.response && outcome.response.ok);
+            if (worked) bound = SAVE_BOUND_MS;
+            const newer = !worked && jobs.find((other) => !other.controller && covers(other, job));
+            if (newer) {
+                newer.older.push(...job.older, { job, own: outcome.cancelled ? null : outcome });
+            } else {
+                // First, so its copy of the answer is made before the caller reads it.
+                settleOlder(job.older, outcome);
+                settle(job, outcome);
+            }
+            pump();
+        }
+
+        /** A save a newer one waits for took too long. */
+        function atBound(job) {
+            if (!blocks(job)) return;
+            bound = Math.min(bound * 2, SAVE_BOUND_MAX_MS);
+            log('warn', 'chat save cancelled: a newer one waits', { path: job.path, nextBoundMs: bound });
+            job.controller.abort();
+            finish(job, { error: makeAbortError(), cancelled: true });
+        }
+
+        function start(job) {
+            job.controller = new AbortController();
+            job.startedAt = now();
+            job.send(job.controller.signal).then(
+                (response) => finish(job, { response }),
+                (error) => finish(job, { error }),
+            );
+        }
+
+        /** Starts what nothing blocks any more, times what blocks a newer save, and lets reads go on. */
+        function pump() {
+            for (const job of jobs.slice()) if (!job.controller && !isBlocked(job)) start(job);
+            for (const job of jobs) {
+                if (!job.controller || !blocks(job)) continue;
+                // Again each time: a save that covers it may have come.
+                clearTimeout(job.timer);
+                job.timer = setTimeout(() => atBound(job), Math.max(0, job.startedAt + boundFor(job) - now()));
+            }
+            for (const read of Array.from(reads)) if (!jobs.some((job) => sameChat(job, read))) read.go();
+        }
+
+        /** Takes a waiting save out: it is never sent. */
+        function dropWaiting(job) {
+            jobs = jobs.filter((other) => other !== job);
+            const outcome = { error: makeAbortError() };
+            settleOlder(job.older, outcome);
+            settle(job, outcome);
+        }
+
+        return {
+            /**
+             * Sends a chat save in its turn.
+             * @param {object} request
+             * @param {string} request.path Normalized pathname.
+             * @param {unknown} request.body Its body.
+             * @param {AbortSignal|null} request.signal The caller's own signal.
+             * @param {boolean} request.shared Whether its outcome may be shared (a fetch without a signal).
+             * @param {(signal: AbortSignal) => Promise<object|null>} request.send Asks the lease, then
+             *     sends it; null when the lease holds it.
+             * @param {() => Promise<never>} request.hold Holds it (spec E6).
+             * @returns {Promise<object>} Its answer, or the one of the newer save that covers it.
+             */
+            save({ path, body, signal, shared, send, hold }) {
+                return new Promise((resolve, reject) => {
+                    if (signal && signal.aborted) {
+                        reject(makeAbortError());
+                        return;
+                    }
+                    const job = { path, body, shared, send, hold, resolve, reject, older: [], controller: null, timer: null };
+                    if (signal) {
+                        signal.addEventListener('abort', () => {
+                            if (job.controller) job.controller.abort();
+                            else if (jobs.includes(job)) { dropWaiting(job); pump(); }
+                        }, { once: true });
+                    }
+                    const covered = jobs.filter((other) => !other.controller && covers(job, other));
+                    for (const other of covered) job.older.push(...other.older, { job: other, own: null });
+                    jobs = jobs.filter((other) => !covered.includes(other));
+                    jobs.push(job);
+                    pump();
+                    if (!job.controller) log('info', 'chat save waits for an older one', { path });
+                });
+            },
+            /**
+             * Lets a read of a chat wait for that chat's saves: it would get the file from before them.
+             * @param {string} path Normalized pathname of a chat load.
+             * @param {unknown} body Its body.
+             * @returns {Promise<void>|null} Resolves when it may go on; null when nothing holds it up.
+             */
+            read(path, body) {
+                const read = { path, body };
+                if (!jobs.some((job) => sameChat(job, read))) return null;
+                log('info', 'chat load waits for a save', { path });
+                return new Promise((resolve) => {
+                    read.go = () => {
+                        clearTimeout(timer);
+                        reads.delete(read);
+                        resolve();
+                    };
+                    const timer = setTimeout(read.go, READ_AFTER_SAVE_MAX_MS);
+                    reads.add(read);
+                });
+            },
+            /** Whether a save of this request's chat is running or waiting. */
+            has: (path, body) => jobs.some((job) => sameChat(job, { path, body })),
+            /**
+             * Before a reload: ends the waiting saves with an AbortError, as the held ones.
+             * @returns {number} How many.
+             */
+            abortWaiting() {
+                const waiting = jobs.filter((job) => !job.controller);
+                for (const job of waiting) dropWaiting(job);
+                return waiting.length;
+            },
+        };
     }
 
     /**
@@ -2786,6 +3025,11 @@
         isCsrfTokenRequest,
         isLoginPage,
         createHeldRegistry,
+        createChatSaveOrder,
+        chatRequestFacts,
+        SAVE_BOUND_MS,
+        SAVE_BOUND_MAX_MS,
+        READ_AFTER_SAVE_MAX_MS,
         holdFetch,
         buildLeaseInfo,
         createCsrfClient,
@@ -2943,7 +3187,6 @@
             const fileName = method === 'GET' ? userFileName(path) : null;
             const send = () => {
                 if (isGeneration(path, method)) return sendGeneration(win, ctx, path, () => ctx.originalFetch(input, init), hold);
-                if (saveMark !== null) return sendChatSave(ctx, saveMark, () => ctx.originalFetch(input, init));
                 if (load) return sendChatLoad(win, ctx, load, () => ctx.originalFetch(input, init));
                 if (step) return sendChatLoadStep(win, ctx, path, step, () => ctx.originalFetch(input, init));
                 if (fileName !== null) return sendUserFileRead(win, ctx, { path, name: fileName }, () => ctx.originalFetch(input, init));
@@ -2955,7 +3198,23 @@
             const judged = saveMark !== null ? ctx.chatWatch.judge(path, body) : null;
             if (judged === 'failed') return hold();
             if (judged === 'wait') return holdFetch(ctx.held, path, signal, ctx.makeAbortError, ctx.chatWatch.keep);
-            return ctx.lease.gate(path, method, body).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
+            if (saveMark !== null) {
+                // In its turn (spec E18), and only then checked against the lease.
+                const sendSave = (own) => sendChatSave(ctx, saveMark, () => ctx.originalFetch(input, Object.assign({}, init, { signal: own })));
+                return ctx.saveOrder.save({ path, body, signal, shared: !signal, send: inTurn(ctx, path, method, body, sendSave), hold });
+            }
+            const ask = () => ctx.lease.gate(path, method, body).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
+            const saves = load ? ctx.saveOrder.read(path, body) : null;
+            return saves ? saves.then(ask) : ask();
+        };
+    }
+
+    /** A chat save's `send` for the order (spec E18): the lease check, then the request; null when held. */
+    function inTurn(ctx, path, method, body, request) {
+        return async (signal) => {
+            const verdict = await ctx.lease.gate(path, method, body);
+            if (signal.aborted) throw ctx.makeAbortError();
+            return verdict === 'send' ? request(signal) : null;
         };
     }
 
@@ -3201,6 +3460,7 @@
                 // generation always waits for `busy: true`, so a synchronous one is held.
                 if (!generation && ctx.lease.decideNow(target.path, target.method) === 'send'
                     && !ctx.lease.guardsChatSave(target.path)
+                    && !(isChatSave(target.path) && ctx.saveOrder.has(target.path, args[0]))
                     && !ctx.lease.guardsUpload(target.path, args[0])) return send.apply(this, args);
                 hold();
                 return undefined;
@@ -3214,6 +3474,10 @@
                     return false;
                 }
             };
+            if (isChatSave(target.path)) {
+                sendXhrChatSave(ctx, target, xhr, args[0], sendNow, hold);
+                return undefined;
+            }
             ctx.lease.gate(target.path, target.method, args[0]).then((verdict) => {
                 if (verdict !== 'send') return hold();
                 if (!generation) return sendNow();
@@ -3221,6 +3485,17 @@
             }, hold);
             return undefined;
         };
+    }
+
+    /** A chat save by XHR takes its turn too (spec E18); it is over at `loadend`. */
+    function sendXhrChatSave(ctx, target, xhr, body, sendNow, hold) {
+        const request = (signal) => new Promise((resolve) => {
+            xhr.addEventListener('loadend', () => resolve({ ok: xhr.status >= 200 && xhr.status < 300 }));
+            signal.addEventListener('abort', () => xhr.abort(), { once: true });
+            if (!sendNow()) resolve({ ok: false });
+        });
+        const send = inTurn(ctx, target.path, target.method, body, request);
+        ctx.saveOrder.save({ path: target.path, body, signal: null, shared: false, send, hold }).catch(() => xhr.abort());
     }
 
     /**
@@ -3257,7 +3532,7 @@
 
     /**
      * sendBeacon can't wait for a lease check: refused (false) unless holder (spec E6), for a chat
-     * save the chat-load guard holds or a chat not loaded yet (spec E16), and for an upload while any user file is marked (its
+     * save the chat-load guard holds or a chat not loaded yet (spec E16), while a save of that chat runs or waits (spec E18), and for an upload while any user file is marked (its
      * body isn't read: spec E17).
      */
     function wrapBeacon(win, ctx) {
@@ -3267,7 +3542,7 @@
         nav.sendBeacon = function sendBeacon(url, data) {
             const path = requestPath(url);
             if (ctx.lease.status().phase !== PHASE.holder
-                || (isChatSave(path) && ctx.chatWatch.judge(path, data) !== null)
+                || (isChatSave(path) && (ctx.chatWatch.judge(path, data) !== null || ctx.saveOrder.has(path, data)))
                 || ctx.lease.guardsUpload(path, undefined)) return false;
             return beacon.call(nav, url, data);
         };
@@ -3285,12 +3560,12 @@
     }
 
     /**
-     * Reloads the page (spec E7): aborts held chat saves, waits one task so ST's save handlers clear
+     * Reloads the page (spec E7): aborts held and waiting chat saves, waits one task so ST's save handlers clear
      * `isChatSaving` before its `beforeunload` runs, then reloads. A page still alive RELOAD_FALLBACK_MS
      * later (the reload was cancelled) parks as `reloadPending`, never staying in `claiming`.
      */
-    function reloadAfterAborts(win, lease, held, log) {
-        log('info', 'reloading', { abortedChatSaves: held.abortChatSaves() });
+    function reloadAfterAborts(win, lease, { held, saveOrder }, log) {
+        log('info', 'reloading', { abortedChatSaves: held.abortChatSaves() + saveOrder.abortWaiting() });
         win.setTimeout(() => {
             win.location.reload();
             win.setTimeout(() => lease.reloadPending(), RELOAD_FALLBACK_MS);
@@ -3667,11 +3942,18 @@
             log,
         });
         // `unloading`: a chat load or user-file read failing while the page leaves doesn't mark (spec E16, E17).
-        const ctx = { lease, held, csrf, originalFetch, makeAbortError, log, chatWatch, unloading: false };
+        const saveOrder = createChatSaveOrder({
+            now: () => performance.now(),
+            setTimeout: (fn, ms) => win.setTimeout(fn, ms),
+            clearTimeout: (id) => win.clearTimeout(id),
+            makeAbortError,
+            log,
+        });
+        const ctx = { lease, held, csrf, originalFetch, makeAbortError, log, chatWatch, saveOrder, unloading: false };
         win.addEventListener('pagehide', () => { ctx.unloading = true; });
         win.addEventListener('pageshow', () => { ctx.unloading = false; });
 
-        const reloadPage = () => reloadAfterAborts(win, lease, held, log);
+        const reloadPage = () => reloadAfterAborts(win, lease, ctx, log);
         const afterOutcome = (outcome) => {
             if (outcome && outcome.status === 'reload') reloadPage();
         };

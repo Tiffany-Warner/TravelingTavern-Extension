@@ -1,5 +1,20 @@
 # Current Feature
 
+## Chat saves stay in order `v0.2.4`
+
+**Status:** built on `fix/chat-save-order`; not merged
+**Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E18; E6, E7, E8, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
+
+**Why:** SillyTavern 1.20.1 can let a late chat save replace a newer one (reproduced 2026-12-26, ST issue 6572).
+
+1. [x] Step 0: callers in ST 1.19.1 and 1.20.1, design
+2. [x] Code, unit tests (`test/chat-save-order.test.cjs`), spec, source notes, standards, `CLAUDE.md`, README
+3. [ ] Manual checks (E14 `0.2.4` items)
+4. [ ] SillyTavern 1.20.1 as a tested version (own commit)
+5. [ ] Owner's yes for the changed rule in `CLAUDE.md`, merge into `dev`, tag the next release candidate
+
+---
+
 ## No save while a chat loads, replies after a return `v0.2.4`
 
 **Status:** built, tested and committed on `fix/save-while-loading`; not merged

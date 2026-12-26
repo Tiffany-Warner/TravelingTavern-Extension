@@ -62,6 +62,7 @@ The [TravelingTavern](https://github.com/Tiffany-Warner/TravelingTavern) Android
 - **Group chats aren't reopened** after Use here: you land on SillyTavern's start screen and open the group yourself
 - **If a browser crashes** or a tab is killed, the next page asks you to tap Use here instead of taking over by itself
 - **AI Horde replies** may be lost if you switch devices while one is being written (your saved data is not affected)
+- **On a very slow connection** SillyTavern 1.20.1 can send a chat's next save while the last one is still on its way, and the late one then replaces the newer messages. The extension sends them one after the other. If one takes longer than two minutes while a newer one waits, it is cancelled and the newer one, which has all the messages, goes out. Closing the page before that loses what wasn't saved yet
 - **Turn off protection** really turns it off for that tab. Use it only to get unstuck, and please report what happened
 
 ## Report a bug

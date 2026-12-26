@@ -2,6 +2,12 @@
 
 <!-- One entry per completed feature / fix, 3–5 lines max: what changed, cause/key decisions, gotchas, what's unverified, version. No verification logs or test counts. Nothing private. -->
 
+### 2026-12-26 — Chat saves stay in order (for the next `v0.2.4` release candidate)
+- SillyTavern 1.20.1 stops waiting for a chat save after 60 s without cancelling it, so a late save replaced a newer one (reproduced without extensions; not on 1.19.1). A chat's saves now go out one after the other; of several waiting ones only the newest, whose outcome counts for all; one that a newer one waits for is cancelled after 120 s (doubled after each cancel, up to 480 s)
+- Key decisions: a read of a chat waits for its saves (at most 120 s), or a re-read would bring the old file and the page would write it back; an integrity refusal goes only to the newest save, so ST shows one pop-up, with the newest messages; no "Leave site?", no order for delete and rename (E13)
+- Gotcha: ST saves the user's message before it asks the model, so a reply asked for behind a stuck save starts late. Known limit: a cancelled save that had already left the device can still land; the next save repairs the file
+- `LEASE_VERSION` stays 5 and the version `0.2.4` (neither released yet), `format` 1
+
 ### 2026-12-25 — No save while a chat loads, replies after a return (for `v0.2.4-rc.1`)
 - SillyTavern empties the page's chat before it loads one, so a save asked for meanwhile (Memory Books' start-up save, a message sent during a re-read) wrote an empty chat over the file, answered 200. A save of the open chat is now held until that chat is in the page: while ST's own load runs, while ST reads a character or saves the group before it, or while the chat has no `integrity`. It is never sent and ends with an `AbortError` once the chat is there; a failed load goes on to the 0.2.2 guard at once; a load that hangs shows `chatNotLoaded` after 30 s until it ends
 - A reply started after the page came back (app return, or a freeze) while another generation still ran was held for good on a holder page: both shared one `busy: true` write for the older epoch. It is now written again for the current pair
