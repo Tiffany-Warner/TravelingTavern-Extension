@@ -62,5 +62,6 @@ Checked against the tags **1.19.0 and 1.19.1** (2026-11-20). Between them only `
 - **ST 1.20.1 as a tested version** (2026-12-26; its source compared with 1.19.1):
     - **Allowlist (E6):** every handler still only reads. Changed: `/api/chats/get` and `/api/chats/group/get` answer 500 when their own read throws (`{}` or an unhandled error before), `/api/chats/recent` was rewritten (still reads only), `/api/secrets/read` also lists the keys saved for one host
     - **Generation (E8), chat saves (E7), connect buttons (E10):** the same. New routes: `/api/provider-request/send` (a general request for extensions, not used for ST's own replies, so it doesn't set `busy`), `/api/fish-audio/*`, `/api/files/list`, `/api/sd/custom-openai`, `/api/sd/minimax`. None is allowlisted
+    - **What ST awaits before a chat load, `integrity` (E16), user-file reads and uploads (E17):** the same
     - **A failed chat load:** ST shows its own pop-up and doesn't save, so E16's guard has nothing to hold there
     - No WebSocket or `sendBeacon` in ST's own code

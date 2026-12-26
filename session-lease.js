@@ -166,7 +166,7 @@
 
     /**
      * Chat loads (spec E16, E15): a failed load of the open chat holds chat saves until a reload.
-     * Confirmed in ST 1.19.1 (`getChat()` in `script.js`, `loadGroupChat()` in `group-chats.js`).
+     * Confirmed in ST 1.19.1 and 1.20.1 (`getChat()` in `script.js`, `loadGroupChat()` in `group-chats.js`).
      */
     const CHAT_LOAD_PATH = '/api/chats/get';
     const GROUP_CHAT_LOAD_PATH = '/api/chats/group/get';
@@ -174,7 +174,7 @@
     /**
      * What ST awaits before it loads the open chat, with the page's chat already emptied (spec E16, E15):
      * a character in short form (`unshallowCharacter()`), and a group ST saves first (`openGroupChat()`,
-     * `createNewGroupChat()`, `validateGroup()`). Confirmed in ST 1.19.1.
+     * `createNewGroupChat()`, `validateGroup()`). Confirmed in ST 1.19.1 and 1.20.1.
      */
     const CHARACTER_READ_PATH = '/api/characters/get';
     const GROUP_EDIT_PATH = '/api/groups/edit';
@@ -205,7 +205,7 @@
 
     /**
      * The user-file guard (spec E17, E15): a failed `GET` of `USER_FILES_PATH` + name holds every
-     * `UPLOAD_PATH` upload of that name until a reload. Confirmed in ST 1.19.1 (`createRouteHandler` in
+     * `UPLOAD_PATH` upload of that name until a reload. Confirmed in ST 1.19.1 and 1.20.1 (`createRouteHandler` in
      * `src/users.js`: 404 only for a missing file; `src/endpoints/files.js` `/upload`). `UNKNOWN_FILE`
      * stands for a name that can't be read (an undecodable path, an upload body that isn't JSON); ST
      * never accepts `*` in an upload name.
@@ -1141,9 +1141,10 @@
              * Lets a read of a chat wait for that chat's saves: it would get the file from before them.
              * @param {string} path Normalized pathname of a chat load.
              * @param {unknown} body Its body.
+             * @param {AbortSignal|null} [signal] The caller's: ends the wait.
              * @returns {Promise<void>|null} Resolves when it may go on; null when nothing holds it up.
              */
-            read(path, body) {
+            read(path, body, signal) {
                 const read = { path, body };
                 if (!jobs.some((job) => sameChat(job, read))) return null;
                 log('info', 'chat load waits for a save', { path });
@@ -1155,6 +1156,8 @@
                     };
                     const timer = setTimeout(read.go, READ_AFTER_SAVE_MAX_MS);
                     reads.add(read);
+                    // Then the request itself rejects.
+                    if (signal) signal.addEventListener('abort', read.go, { once: true });
                 });
             },
             /** Whether a save of this request's chat is running or waiting. */
@@ -3205,7 +3208,7 @@
                 return ctx.saveOrder.save({ path, body, signal, shared: !signal, send: inTurn(ctx, path, method, body, sendSave), hold });
             }
             const ask = () => ctx.lease.gate(path, method, body).then((verdict) => (verdict === 'send' ? send() : hold()), hold);
-            const saves = load ? ctx.saveOrder.read(path, body) : null;
+            const saves = load ? ctx.saveOrder.read(path, body, signal) : null;
             return saves ? saves.then(ask) : ask();
         };
     }
@@ -3533,8 +3536,8 @@
 
     /**
      * sendBeacon can't wait for a lease check: refused (false) unless holder (spec E6), for a chat
-     * save the chat-load guard holds or a chat not loaded yet (spec E16), while a save of that chat runs or waits (spec E18), and for an upload while any user file is marked (its
-     * body isn't read: spec E17).
+     * save the chat-load guard holds or a chat not loaded yet (spec E16), while a save of that chat runs
+     * or waits (spec E18), and for an upload while any user file is marked (its body isn't read: spec E17).
      */
     function wrapBeacon(win, ctx) {
         const nav = win.navigator;
@@ -3561,9 +3564,10 @@
     }
 
     /**
-     * Reloads the page (spec E7): aborts held and waiting chat saves, waits one task so ST's save handlers clear
-     * `isChatSaving` before its `beforeunload` runs, then reloads. A page still alive RELOAD_FALLBACK_MS
-     * later (the reload was cancelled) parks as `reloadPending`, never staying in `claiming`.
+     * Reloads the page (spec E7): aborts held and waiting chat saves, waits one task so ST's save
+     * handlers clear `isChatSaving` before its `beforeunload` runs, then reloads. A page still alive
+     * RELOAD_FALLBACK_MS later (the reload was cancelled) parks as `reloadPending`, never staying in
+     * `claiming`.
      */
     function reloadAfterAborts(win, lease, { held, saveOrder }, log) {
         log('info', 'reloading', { abortedChatSaves: held.abortChatSaves() + saveOrder.abortWaiting() });

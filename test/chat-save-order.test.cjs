@@ -347,6 +347,19 @@ test('a read of the chat waits for its saves, one of another chat doesn’t', as
     assert.strictEqual(mine.settled(), true);
 });
 
+test('a waiting read its caller aborts stops waiting (the browser then rejects it)', async () => {
+    const w = await page();
+    w.save(saveBody(1));
+    await flush();
+    const caller = new AbortController();
+    const read = track(w.win.fetch(LOAD, { ...post(JSON.stringify(CHAT)), signal: caller.signal }));
+    await flush();
+    assert.strictEqual(read.settled(), false);
+    caller.abort();
+    await flush();
+    assert.strictEqual(read.settled(), true);
+});
+
 test('a read goes on at its own limit; no save is cancelled for it, a waiting one still goes out', async () => {
     const w = withLongTimers(await page());
     w.save(saveBody(1));
