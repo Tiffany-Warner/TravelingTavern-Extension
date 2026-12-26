@@ -10,8 +10,8 @@
 1. [x] Step 0: callers in ST 1.19.1 and 1.20.1, design
 2. [x] Code, unit tests (`test/chat-save-order.test.cjs`), spec, source notes, standards, `CLAUDE.md`, README
 3. [ ] Manual checks (E14 `0.2.4` items)
-4. [ ] SillyTavern 1.20.1 as a tested version (own commit)
-5. [ ] Owner's yes for the changed rule in `CLAUDE.md`, merge into `dev`, tag the next release candidate
+4. [x] SillyTavern 1.20.1 as a tested version (own commit)
+5. [ ] Merge into `dev`, tag the next release candidate
 
 ---
 

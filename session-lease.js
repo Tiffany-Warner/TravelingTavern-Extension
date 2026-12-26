@@ -128,7 +128,7 @@
     const RELOAD_FALLBACK_MS = 2500;
 
     /** ST versions this lease was tested against (spec E12). The allowlist is off on any other. */
-    const TESTED_ST_VERSIONS = Object.freeze(['1.19.0', '1.19.1']);
+    const TESTED_ST_VERSIONS = Object.freeze(['1.19.0', '1.19.1', '1.20.1']);
 
     const CSRF_TOKEN_PATH = '/csrf-token';
     const VERSION_PATH = '/version';
@@ -137,7 +137,7 @@
 
     /**
      * Read-only POST endpoints that skip the holder's pre-request check (spec E6). Each confirmed in ST
-     * 1.19.0 and 1.19.1 (spec E15). `*` is one path segment. Still held while parked.
+     * 1.19.0, 1.19.1 and 1.20.1 (spec E15). `*` is one path segment. Still held while parked.
      */
     const READ_ALLOWLIST = Object.freeze([
         '/api/settings/get',
@@ -214,7 +214,7 @@
 
     /**
      * Generation endpoints (spec E8, E15): sent only after `busy: true` is confirmed. Confirmed in ST
-     * 1.19.0 and 1.19.1. `*` is one path segment, so a new backend still sets `busy`.
+     * 1.19.0, 1.19.1 and 1.20.1. `*` is one path segment, so a new backend still sets `busy`.
      */
     const GENERATION_PATHS = Object.freeze(['/api/backends/*/generate', '/api/novelai/generate', '/api/horde/generate-text']);
 
@@ -222,7 +222,7 @@
     const NO_CONNECTION = 'no_connection';
     /**
      * ST's connect button per `main_api` (spec E10): the buttons ST's own auto-connect presses
-     * (`RA_autoconnect`). Confirmed in ST 1.19.0 and 1.19.1. Other APIs (e.g. `koboldhorde`) have none.
+     * (`RA_autoconnect`). Confirmed in ST 1.19.0, 1.19.1 and 1.20.1. Other APIs (e.g. `koboldhorde`) have none.
      */
     const CONNECT_BUTTONS = Object.freeze({
         kobold: '#api_button',

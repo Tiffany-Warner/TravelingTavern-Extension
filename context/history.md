@@ -2,6 +2,10 @@
 
 <!-- One entry per completed feature / fix, 3–5 lines max: what changed, cause/key decisions, gotchas, what's unverified, version. No verification logs or test counts. Nothing private. -->
 
+### 2026-12-26 — SillyTavern 1.20.1 is a tested version (for the next `v0.2.4` release candidate)
+- Endpoint lists re-checked in its source, nothing to change; the checklist run on a clean 1.20.1. The "not tested" message is gone there and reads go through with the read shortcut
+- 1.20.1 handles a failed chat load itself (its own pop-up, no save), so `chatNotLoaded` doesn't show there
+
 ### 2026-12-26 — Chat saves stay in order (for the next `v0.2.4` release candidate)
 - SillyTavern 1.20.1 stops waiting for a chat save after 60 s without cancelling it, so a late save replaced a newer one (reproduced without extensions; not on 1.19.1). A chat's saves now go out one after the other; of several waiting ones only the newest, whose outcome counts for all; one that a newer one waits for is cancelled after 120 s (doubled after each cancel, up to 480 s)
 - Key decisions: a read of a chat waits for its saves (at most 120 s), or a re-read would bring the old file and the page would write it back; an integrity refusal goes only to the newest save, so ST shows one pop-up, with the newest messages; no "Leave site?", no order for delete and rename (E13)
