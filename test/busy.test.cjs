@@ -6,7 +6,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { isGeneration, SAVE_WAIT_MAX_MS } = require('../session-lease.js');
+const { isGeneration, SAVE_WAIT_MAX_MS, BUSY_REWRITES } = require('../session-lease.js');
 const { createHarness, leaseFile, markerFile, LEASE, MARKER } = require('./helpers/fake-server.cjs');
 const { createFakeWindow, flush, track } = require('./helpers/fake-window.cjs');
 
@@ -176,6 +176,149 @@ test('the foreground bump writes busy from the page’s own generations: a stale
     h.setFile(MARKER, markerFile({ holder: me, epoch: 4 }));
     assert.strictEqual((await h.lease.onForeground()).status, 'holder');
     assert.deepStrictEqual([h.leaseFile().epoch, h.leaseFile().busy], [5, false]);
+});
+
+/** The page returns (its marker matches): its own epoch bump. */
+async function bumpByReturn(h) {
+    const { holder, epoch } = h.leaseFile();
+    h.setFile(MARKER, markerFile({ holder, epoch }));
+    assert.strictEqual((await h.lease.onForeground()).status, 'holder');
+}
+
+async function bumpByFreeze(h) {
+    await h.lease.release('freeze');
+    assert.strictEqual((await h.lease.resumeAfterFreeze()).status, 'holder');
+}
+
+for (const [name, bump] of [['a return', bumpByReturn], ['a freeze', bumpByFreeze]]) {
+    test(`a reply started after ${name} while another still runs is sent; busy ends once, after both`, async () => {
+        const h = await holderHarness();
+        assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'send' });
+        await bump(h);
+        assert.deepStrictEqual(await Promise.all([h.lease.beginGeneration(), h.lease.beginGeneration()]), [{ status: 'send' }, { status: 'send' }]);
+        await bump(h);
+        assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'send' });
+        assert.deepStrictEqual([h.leaseFile().epoch, h.leaseFile().busy], [6, true]);
+        for (let i = 0; i < 3; i++) await h.lease.endGeneration();
+        assert.strictEqual(h.leaseFile().busy, true, 'one still running');
+        await h.lease.endGeneration();
+        assert.deepStrictEqual([h.leaseFile().epoch, h.leaseFile().busy], [6, false]);
+        assert.strictEqual(busyUploads(h).filter((busy) => busy === false).length, 2, 'the start’s bump and the end');
+        assert.strictEqual(h.lease.status().generations, 0);
+    });
+}
+
+test('the bump lands while busy true is being written: two waiting replies are both sent, one write more', async () => {
+    const h = await holderHarness();
+    const me = h.lease.pageId();
+    let foreground = null;
+    let answer;
+    h.server.answerGate = new Promise((resolve) => { answer = resolve; });
+    h.server.afterUpload = (name) => {
+        if (name !== LEASE || foreground) return;
+        // The write landed, its answer is on the way: the page returns.
+        h.setFile(MARKER, markerFile({ holder: me, epoch: 4 }));
+        foreground = h.lease.onForeground();
+    };
+    const begins = [h.lease.beginGeneration(), h.lease.beginGeneration()];
+    await flush();
+    h.server.answerGate = null;
+    answer();
+    assert.deepStrictEqual(await Promise.all(begins), [{ status: 'send' }, { status: 'send' }]);
+    assert.strictEqual((await foreground).status, 'holder');
+    assert.deepStrictEqual([h.leaseFile().epoch, h.leaseFile().busy], [5, true]);
+    await h.lease.endGeneration();
+    await h.lease.endGeneration();
+    assert.strictEqual(h.leaseFile().busy, false);
+});
+
+test('a reply whose busy true waits while the page is frozen is sent after the resume', async () => {
+    const h = await holderHarness();
+    let resumed = null;
+    h.server.afterUpload = (name) => {
+        if (name !== LEASE || resumed) return;
+        h.lease.release('freeze');
+        resumed = h.lease.resumeAfterFreeze();
+    };
+    assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'send' });
+    assert.strictEqual((await resumed).status, 'holder');
+    assert.deepStrictEqual([h.leaseFile().epoch, h.leaseFile().busy], [5, true]);
+});
+
+test('after a bump with a reply running: another holder → held and parked; an unreadable lease → held', async () => {
+    for (const [break_, reason] of [
+        [(h) => h.setFile(LEASE, leaseFile({ holder: 'page-b.load', epoch: 9 })), 'lost'],
+        [(h) => { h.server.readStatus.set(LEASE, 500); }, 'unreadable'],
+    ]) {
+        const h = await holderHarness();
+        await h.lease.beginGeneration();
+        await bumpByReturn(h);
+        break_(h);
+        assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'hold' });
+        assert.deepStrictEqual([h.lease.status().phase, h.lease.status().reason], ['parked', reason]);
+        assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'hold' }, 'parked');
+    }
+});
+
+test('after a bump with a reply running: busy true can’t be written → aborted; the next try writes again; busy stays true', async () => {
+    const h = await holderHarness();
+    await h.lease.beginGeneration();
+    await bumpByReturn(h);
+    // The bump kept busy true: only a changed lease needs a write.
+    h.setFile(LEASE, Object.assign(h.leaseFile(), { busy: false }));
+    h.server.failUploads = 3;
+    assert.deepStrictEqual(await Promise.all([h.lease.beginGeneration(), h.lease.beginGeneration()]), [{ status: 'abort' }, { status: 'abort' }]);
+    assert.strictEqual(h.lease.hasPendingBusyClear(), false, 'the first reply still runs');
+    assert.deepStrictEqual([h.lease.status().generations, h.lease.status().busy], [1, true]);
+    assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'send' });
+    assert.strictEqual(h.leaseFile().busy, true);
+    await h.lease.endGeneration();
+    await h.lease.endGeneration();
+    assert.strictEqual(h.leaseFile().busy, false);
+});
+
+test('a reply runs, another’s busy true fails: an update already queued doesn’t write busy false', async () => {
+    const h = await holderHarness();
+    await h.lease.beginGeneration();
+    await bumpByReturn(h);
+    h.setFile(LEASE, Object.assign(h.leaseFile(), { busy: false }));
+    // The third attempt lands, but its answer says it failed.
+    h.server.failUploads = 2;
+    h.server.failAfterWrite = 1;
+    let active = null;
+    h.server.beforeUpload = () => {
+        if (!active) active = h.lease.recordChat({ avatar: 'Other Character.png', chatFile: 'Other Chat' });
+    };
+    assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'abort' });
+    await active;
+    assert.deepStrictEqual([h.leaseFile().active.chatFile, h.leaseFile().busy], ['Other Chat', true]);
+    assert.strictEqual(h.lease.hasPendingBusyClear(), false);
+    assert.deepStrictEqual([h.lease.status().generations, h.lease.status().busy], [1, true]);
+});
+
+test('two replies share a failed busy true with none running: busy false stays pending', async () => {
+    const h = await holderHarness();
+    h.server.failUploads = 3;
+    assert.deepStrictEqual(await Promise.all([h.lease.beginGeneration(), h.lease.beginGeneration()]), [{ status: 'abort' }, { status: 'abort' }]);
+    assert.strictEqual(h.lease.hasPendingBusyClear(), true);
+});
+
+test('a bump behind every busy true: bounded, then aborted with the notice, never held on a holder page', async () => {
+    const h = await holderHarness();
+    let bumps = 0;
+    // Each busy write's own lease read is followed by a freeze and a resume, which bumps the epoch.
+    h.server.onLeaseRead = () => {
+        if (h.lease.status().phase !== 'holder') return;
+        bumps++;
+        h.lease.release('freeze');
+        h.lease.resumeAfterFreeze();
+    };
+    assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'abort' });
+    h.server.onLeaseRead = null;
+    assert.strictEqual(bumps, 1 + BUSY_REWRITES);
+    assert.deepStrictEqual(h.posts.filter((p) => p.type === 'leaseNotice'), [{ type: 'leaseNotice', kind: 'replyNotStarted' }]);
+    assert.deepStrictEqual([h.lease.status().phase, h.lease.status().generations, h.lease.hasPendingBusyClear()], ['holder', 0, true]);
+    assert.deepStrictEqual(await h.lease.beginGeneration(), { status: 'send' });
 });
 
 test('wrapper: the generation request reaches ST only after busy true is in the lease', async () => {

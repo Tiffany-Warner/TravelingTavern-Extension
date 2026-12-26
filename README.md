@@ -72,7 +72,7 @@ Open an issue on [GitHub Issues](https://github.com/Tiffany-Warner/TravelingTave
 
 - **How it works:** a small lease file names the one page allowed to write. Every page checks it before sending data to SillyTavern; a page that isn't the holder holds its requests (never sends them) and shows the notice. Use here claims the lease and reloads. The tab in use writes a release marker when it closes or is frozen, so the next page can take over without a click. Full design: [the session lease spec](context/specs/ext-0.2-session-lease-spec.md)
 - **Files it writes:** only `tt-session-lease.json` and `tt-session-release.json`, in the SillyTavern user's files. Nothing else in your data is added or changed
-- **Versions:** `LEASE_VERSION` 3 (the lease's behavior and its contract with the app, compared by the app); lease file `format` 1
+- **Versions:** `LEASE_VERSION` 5 (the lease's behavior and its contract with the app, compared by the app); lease file `format` 1
 - **Tested with:** SillyTavern 1.19.0 and 1.19.1. Other versions show the "not tested" message and check every request
 - **Code:** `session-lease.js` (the lease, also bundled by the app) and `index.js` (the desktop notices). No dependencies. Tests: `node --test`
 

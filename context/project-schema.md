@@ -60,6 +60,7 @@ Spec: `context/specs/ext-0.2-session-lease-spec.md`. Decision and evidence: `con
 ## Later Ideas
 
 - Moving the app's `bridge.js` into this extension, so there is one copy for every page
+- Clearing `busy` when a reply ended during the lease check after a freeze (spec E13; no data lost, another device waits up to 60 s)
 
 ---
 

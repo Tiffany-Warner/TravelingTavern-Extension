@@ -5,7 +5,7 @@
     'use strict';
 
     /** Bump on every change to lease behavior or the app contract (spec E11). The app compares it. */
-    const LEASE_VERSION = 4;
+    const LEASE_VERSION = 5;
 
     /** File format this copy writes (spec E2). */
     const LEASE_FORMAT = 1;
@@ -92,6 +92,9 @@
 
     /** What started a claim; stored in the reopen flag (spec E4, E10). */
     const CLAIM_KIND = Object.freeze({ automatic: 'automatic', useHere: 'useHere', foreground: 'foreground' });
+
+    /** `busy: true` written again after this page's own epoch bumps: at most this often per reply (spec E8). */
+    const BUSY_REWRITES = 3;
 
     /** Claim grace: a write the old holder already sent lands before this page loads (spec E4). */
     const GRACE_MS = 1000;
@@ -1552,8 +1555,8 @@
             if (busy === undefined) return;
             // Landed, or no longer holder: nothing to carry. Any failed `busy` write leaves a clear
             // pending: a failed `busy: true` may still have landed (error answer after the write), and
-            // no reply was started.
-            state.pendingBusyClear = outcome.status === 'failed';
+            // no reply was started. Not while another reply runs: `busy` is right to be true then.
+            state.pendingBusyClear = outcome.status === 'failed' && !(busy && replyRuns());
         }
 
         /**
@@ -1647,6 +1650,8 @@
             resumePromise: null,
             /** Generation requests in flight (spec E8); `busy` stays true until the last one is over. */
             generations: 0,
+            /** Those of them still waiting for `busy: true`; the others are sent. */
+            waiting: 0,
             /** The `busy: true` write the generations in flight share. */
             busyWrite: null,
             /** `busy: true` is confirmed in the lease (reported as `leaseState.busy`). */
@@ -2104,7 +2109,8 @@
 
         /**
          * Before a generation request is sent (spec E3, E8): writes `busy: true` (shared by overlapping
-         * generations) and waits until it's confirmed. Call only for a request the gate let through.
+         * generations) and waits until it's confirmed for the pair this page holds then. Call only for a
+         * request the gate let through.
          * @returns {Promise<{ status: 'send' } | { status: 'hold' } | { status: 'abort' }>} Send it (then
          *     call endGeneration once its response is over); hold it (the page parked); or reject it with
          *     an `AbortError` (`busy: true` couldn't be written: `leaseNotice` `replyNotStarted`).
@@ -2114,37 +2120,81 @@
             page.generations++;
             // A new reply during the save wait: `busy` stays true, the wait starts again when it ends.
             cancelSaveWait();
-            if (!page.busyWrite) page.busyWrite = writeBusy(page.pair, true);
-            let outcome;
-            let pair;
-            try {
-                ({ outcome, pair } = await page.busyWrite);
-            } catch (error) {
-                outcome = { status: 'parked', reason: PARK_REASON.unreadable };
-            }
-            const confirmed = outcome.status === 'written' || outcome.status === 'unchanged';
+            page.waiting++;
+            const { outcome, pair } = await confirmBusy();
+            page.waiting--;
+            const confirmed = isConfirmed(outcome);
             if (confirmed && stillHolds(pair)) {
                 page.busy = true;
                 page.verifiedAt = now();
                 report();
                 return { status: 'send' };
             }
+            const outrun = isOwnNewerPair(pair);
             dropGeneration();
             // It cancelled a save wait: nothing runs now. A failed write left `busy: false` pending (E3).
             if (page.generations === 0 && page.busy) {
                 page.busy = false;
                 report();
             }
-            if (outcome.status === 'parked') {
+            if (outcome.status === 'parked' && !outrun) {
                 park(outcome.reason);
                 return { status: 'hold' };
             }
-            if (!confirmed) {
+            // `outrun`: still holder, but its pair changed in every round: refused with the notice, not held.
+            if (!confirmed || outrun) {
+                if (outrun) state.pendingBusyClear = !replyRuns();
                 log('warn', 'busy true not written: reply not started');
                 post('leaseNotice', { kind: 'replyNotStarted' });
                 return { status: 'abort' };
             }
             return { status: 'hold' };
+        }
+
+        /** Whether a generation was sent and isn't over: `busy` stays true, and its end clears it. */
+        function replyRuns() {
+            return page.generations > page.waiting;
+        }
+
+        /** Whether an update's outcome confirms the lease. */
+        function isConfirmed(outcome) {
+            return outcome.status === 'written' || outcome.status === 'unchanged';
+        }
+
+        /** Whether this page is holder with a newer pair of its own than this one (its epoch bump). */
+        function isOwnNewerPair(pair) {
+            return page.phase === PHASE.holder && page.pair !== null
+                && page.pair.holder === pair.holder && page.pair.epoch > pair.epoch;
+        }
+
+        /**
+         * The `busy: true` a generation waits for (spec E8), shared by the generations in flight. One that
+         * was for an older pair of this page's own (its epoch bump came after it or meanwhile: a return to
+         * the app, a resume after a freeze) decides nothing: `busy: true` is written again for the pair it
+         * holds now, once for all that wait, at most BUSY_REWRITES times.
+         * @returns {Promise<{ outcome: object, pair: object }>} The last write's outcome and its pair.
+         */
+        async function confirmBusy() {
+            let result;
+            for (let round = 0; round <= BUSY_REWRITES; round++) {
+                const from = page.pair;
+                if (!page.busyWrite) page.busyWrite = writeBusy(from, true);
+                const shared = page.busyWrite;
+                try {
+                    result = await shared;
+                } catch (error) {
+                    result = { outcome: { status: 'parked', reason: PARK_REASON.unreadable }, pair: from };
+                }
+                // Frozen meanwhile: the resume's check decides whether this page holds again.
+                if (page.resumePromise) await page.resumePromise;
+                const { outcome, pair } = result;
+                const superseded = isConfirmed(outcome) || outcome.reason === PARK_REASON.lost;
+                const again = superseded && isOwnNewerPair(pair);
+                // Not for the next generation: an old pair's write, or one that failed.
+                if ((again || !isConfirmed(outcome)) && page.busyWrite === shared) page.busyWrite = null;
+                if (!again) break;
+            }
+            return result;
         }
 
         /**
@@ -2167,9 +2217,7 @@
          */
         async function writeHolderUpdate(pair, changes) {
             const outcome = await updateLease(pair, changes);
-            const ownNewerPair = outcome.status === 'parked' && outcome.reason === PARK_REASON.lost
-                && page.phase === PHASE.holder && page.pair !== null
-                && page.pair.holder === pair.holder && page.pair.epoch > pair.epoch;
+            const ownNewerPair = outcome.status === 'parked' && outcome.reason === PARK_REASON.lost && isOwnNewerPair(pair);
             if (!ownNewerPair) return { outcome, pair };
             const retryPair = page.pair;
             return { outcome: await updateLease(retryPair, changes), pair: retryPair };
@@ -2703,6 +2751,7 @@
         BUSY_WAIT_MAX_MS,
         FORCE_OFFER_AFTER_MS,
         SAVE_WAIT_MAX_MS,
+        BUSY_REWRITES,
         STORAGE_KEYS,
         OFF_ONCE_NAME_PREFIX,
         PARK_REASON,
