@@ -4,10 +4,10 @@
 
 ### 2026-12-26 — SillyTavern 1.20.1 is a tested version (for the next `v0.2.4` release candidate)
 - Endpoint lists re-checked in its source, nothing to change; the checklist run on a clean 1.20.1. The "not tested" message is gone there and reads go through with the read shortcut
-- 1.20.1 handles a failed chat load itself (its own pop-up, no save), so `chatNotLoaded` doesn't show there
+- 1.20.1 handles a failed chat load itself (its own pop-up, no save), so `chatNotLoaded` doesn't show there for its own loads
 
 ### 2026-12-26 — Chat saves stay in order (for the next `v0.2.4` release candidate)
-- SillyTavern 1.20.1 stops waiting for a chat save after 60 s without cancelling it, so a late save replaced a newer one (reproduced without extensions; not on 1.19.1). A chat's saves now go out one after the other; of several waiting ones only the newest, whose outcome counts for all; one that a newer one waits for is cancelled after 120 s (doubled after each cancel, up to 480 s)
+- SillyTavern 1.20.1 stops waiting for a chat save after 60 s without cancelling it, so a late save replaced a newer one (reproduced without extensions; not on 1.19.1). A chat's saves now go out one after the other; of several waiting ones only the newest, whose outcome counts for all; one that a newer one waits for is cancelled after 120 s (doubled after each cancel, up to 480 s; 480 s at once when the newer one doesn't hold its messages)
 - Key decisions: a read of a chat waits for its saves (at most 120 s), or a re-read would bring the old file and the page would write it back; an integrity refusal goes only to the newest save, so ST shows one pop-up, with the newest messages; no "Leave site?", no order for delete and rename (E13)
 - Gotcha: ST saves the user's message before it asks the model, so a reply asked for behind a stuck save starts late. Known limit: a cancelled save that had already left the device can still land; the next save repairs the file
 - `LEASE_VERSION` stays 5 and the version `0.2.4` (neither released yet), `format` 1

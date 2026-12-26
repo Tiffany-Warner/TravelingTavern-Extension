@@ -1014,7 +1014,7 @@
          * How long a running save may take. One no waiting save covers (another chat's, a forced one, a body
          * that can't be read) gets the most: once cancelled, its messages may be nowhere else.
          */
-        const boundFor = (job) => (jobs.some((other) => !other.controller && covers(other, job)) ? bound : SAVE_BOUND_MAX_MS);
+        const boundFor = (job) => (jobs.some((other) => !other.controller && covers(other, job)) ? job.bound : SAVE_BOUND_MAX_MS);
 
         /** Settles a save's caller: `response`, `error`, or neither for one the lease holds. */
         function settle(job, outcome) {
@@ -1076,6 +1076,7 @@
         function start(job) {
             job.controller = new AbortController();
             job.startedAt = now();
+            job.bound = bound;
             job.send(job.controller.signal).then(
                 (response) => finish(job, { response }),
                 (error) => finish(job, { error }),

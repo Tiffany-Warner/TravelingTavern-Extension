@@ -310,6 +310,20 @@ test('the bound gets shorter when a save that covers the running one comes', asy
     assert.ok(w.delays.at(-1) <= SAVE_BOUND_MS);
 });
 
+test('a save of another chat that worked leaves a running save its longer bound', async () => {
+    const w = withLongTimers(await page());
+    w.save(saveBody(1));
+    w.save(saveBody(2));
+    await flush();
+    w.fireHeldTimers();
+    await flush();
+    w.save(saveBody(3));
+    w.save(saveBody(1, { chat: OTHER }));
+    await flush();
+    await w.saves.at(-1).answer();
+    assert.ok(w.delays.at(-1) > 2 * SAVE_BOUND_MS - 5000);
+});
+
 test('a signal that is already aborted: never sent', async () => {
     const w = await page();
     const a = w.save(saveBody(1), SAVE, { signal: AbortSignal.abort() });
