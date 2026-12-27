@@ -2,7 +2,7 @@
 
 ## Chat saves stay in order `v0.2.4`
 
-**Status:** built on `fix/chat-save-order`; not merged
+**Status:** `v0.2.4` released (squash merge `e670b18` on `main`, tag `v0.2.4`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.4`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E18; E6, E7, E8, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
 
 **Why:** SillyTavern 1.20.1 can let a late chat save replace a newer one (reproduced 2026-12-26, ST issue 6572).
@@ -11,13 +11,13 @@
 2. [x] Code, unit tests (`test/chat-save-order.test.cjs`), spec, source notes, standards, `CLAUDE.md`, README
 3. [x] Manual checks (E14 `0.2.4` items)
 4. [x] SillyTavern 1.20.1 as a tested version (own commit)
-5. [ ] Merge into `dev`, tag the next release candidate
+5. [x] Merge into `dev`, tag **`v0.2.4-rc.2`** (`b90f50a`)
 
 ---
 
 ## No save while a chat loads, replies after a return `v0.2.4`
 
-**Status:** built, tested and committed on `fix/save-while-loading`; not merged
+**Status:** `v0.2.4` released (squash merge `e670b18` on `main`, tag `v0.2.4`; `main` merged back into `dev`); next the app re-pins its submodule to `v0.2.4`
 **Spec:** `context/specs/ext-0.2-session-lease-spec.md` (E16, E8; E6, E7, E9, E11, E12, E13, E14), ST findings in `ext-0.2-st-source-notes.md`
 
 **Why:** a chat save asked for while the open chat is still loading writes an empty chat over the file (reproduced 2026-12-25, 3 of 3). And a reply started after a return, while a memory is being made, is never sent.
@@ -28,9 +28,9 @@
 2. [x] Code, unit tests (`test/chat-load-guard.test.cjs`, `test/busy.test.cjs`), spec, source notes, standards, `CLAUDE.md`, README
 3. [x] Manual checks on a second instance of the test install (E14 `0.2.4` items)
 4. [x] Commit (two commits), push the branch
-5. [ ] Merge into `dev`, push, tag **`v0.2.4-rc.1`**
-6. [ ] App re-pins `v0.2.4-rc.1` and verifies it
-7. [ ] Release 0.2.4: PR `dev` → `main`, tag `v0.2.4`, merge `main` back into `dev`
+5. [x] Merge into `dev`, push, tag **`v0.2.4-rc.1`** (`632b692`)
+6. [x] App re-pins `v0.2.4-rc.2` (app `dev` `6fb0fca`) and verifies it on the emulator
+7. [x] Release 0.2.4: PR `dev` → `main` (#6, squash merge `e670b18`), tag `v0.2.4`, merge `main` back into `dev`
 
 ---
 
