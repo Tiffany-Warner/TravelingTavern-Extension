@@ -4,9 +4,9 @@
 // already runs in this page (the TravelingTavern app injects its own at document start).
 
 /** This extension's release version. Must equal manifest.json's `version` (checked by the tests). */
-const EXTENSION_VERSION = '0.2.3';
+const EXTENSION_VERSION = '0.2.4';
 /** The LEASE_VERSION of this extension's session-lease.js (checked by the tests). */
-const LEASE_VERSION = 4;
+const LEASE_VERSION = 5;
 
 const LEASE_SCRIPT = 'session-lease.js';
 const LEASE_EVENT = 'tt-lease';

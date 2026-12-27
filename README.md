@@ -38,7 +38,9 @@ After you take over, the page reloads and, if no model is connected, the extensi
 
 ![The warning before Take over anyway](docs/images/overlay-warning.png)
 
-**"This chat didn't load"** appears when SillyTavern couldn't load the open chat and then tried to save it: that save would replace the whole chat with just the greeting, so it is held. **Refresh** loads the chat again; anything typed since is lost, never the chat.
+**"This chat didn't load"** appears when SillyTavern couldn't load the open chat and then tried to save it: that save would replace the whole chat with just the greeting, so it is held. **Refresh** loads the chat again; anything typed since is lost, never the chat. It also appears when a chat is still loading after 30 seconds and something tried to save it; then it goes away by itself if the chat arrives.
+
+While a chat is loading, saving it is held too, because the page has no messages yet. SillyTavern may then show "Chat could not be saved": your chat is safe, and the next save works as usual.
 
 **"A file didn't load"** appears when an extension (for example Memory Books) couldn't read one of its files and then tried to save its default settings over it: that save is held, so your file stays as it was. **Refresh** reads the file again.
 
@@ -60,6 +62,7 @@ The [TravelingTavern](https://github.com/Tiffany-Warner/TravelingTavern) Android
 - **Group chats aren't reopened** after Use here: you land on SillyTavern's start screen and open the group yourself
 - **If a browser crashes** or a tab is killed, the next page asks you to tap Use here instead of taking over by itself
 - **AI Horde replies** may be lost if you switch devices while one is being written (your saved data is not affected)
+- **On a very slow connection** SillyTavern 1.20.1 can send a chat's next save while the last one is still on its way, and the late one then replaces the newer messages. The extension sends them one after the other. If one takes longer than two minutes while a newer one waits, it is cancelled and the newer one, which has all the messages, goes out. Closing the page before that loses what wasn't saved yet
 - **Turn off protection** really turns it off for that tab. Use it only to get unstuck, and please report what happened
 
 ## Report a bug
@@ -70,8 +73,8 @@ Open an issue on [GitHub Issues](https://github.com/Tiffany-Warner/TravelingTave
 
 - **How it works:** a small lease file names the one page allowed to write. Every page checks it before sending data to SillyTavern; a page that isn't the holder holds its requests (never sends them) and shows the notice. Use here claims the lease and reloads. The tab in use writes a release marker when it closes or is frozen, so the next page can take over without a click. Full design: [the session lease spec](context/specs/ext-0.2-session-lease-spec.md)
 - **Files it writes:** only `tt-session-lease.json` and `tt-session-release.json`, in the SillyTavern user's files. Nothing else in your data is added or changed
-- **Versions:** `LEASE_VERSION` 3 (the lease's behavior and its contract with the app, compared by the app); lease file `format` 1
-- **Tested with:** SillyTavern 1.19.0 and 1.19.1. Other versions show the "not tested" message and check every request
+- **Versions:** `LEASE_VERSION` 5 (the lease's behavior and its contract with the app, compared by the app); lease file `format` 1
+- **Tested with:** SillyTavern 1.19.0, 1.19.1 and 1.20.1. Other versions show the "not tested" message and check every request
 - **Code:** `session-lease.js` (the lease, also bundled by the app) and `index.js` (the desktop notices). No dependencies. Tests: `node --test`
 
 ## License
